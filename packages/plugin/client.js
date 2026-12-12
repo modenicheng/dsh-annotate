@@ -46,7 +46,29 @@ window.__ModuleLoader__.load({
     const ITEM_PATH = '/ext/anno/item'
     const WEBVIEW_BUNDLE_PATH = '/ext/anno/webview/bundle.js'
     const WEBVIEW_RPC_PATH = '/ext/anno/webview/rpc'
-    const WEBVIEW_POLL_MS = 120
+    const WEBVIEW_POLL_ACTIVE_MS = 120
+    const WEBVIEW_POLL_IDLE_MS = 400
+    const WEBVIEW_POLL_MAX_MS = 1000
+    const CAPTURE_TIMEOUT_MS = 2000
+    const GUEST_ALLOWED_RPC = new Set([
+      'anno.content.ready',
+      'anno.query',
+      'anno.status',
+      'anno.submit',
+      'anno.pick.result',
+    ])
+    const DSH_CHARCOAL_FALLBACK = Object.freeze({
+      '--text-dim': '#a1a1aa',
+      '--chrome': 'rgba(24, 24, 27, 0.96)',
+      '--chrome-solid': '#18181b',
+      '--panel': '#121214',
+      '--ink': '#e4e4e7',
+      '--ink-hi': '#fafafa',
+      '--ink-soft': '#d4d4d8',
+      '--ink-faint': '#a1a1aa',
+      '--ink-sep': '#52525b',
+      '--mute': '#71717a',
+    })
 
     /**
      * The reference chip's own declarations, copied from the product's
@@ -763,9 +785,172 @@ window.__ModuleLoader__.load({
 
     // ── embedded <webview> bridge (DSH Desktop sidebar browser) ──────────────
 
-    const WEBVIEW_DRAIN_EXPR = 'globalThis.__DSH_ANNO_HOST__ ? globalThis.__DSH_ANNO_HOST__.drain() : []'
     /** @type {Promise<string> | null} */
     let cachedWebviewBundlePromise = null
+
+    function randomNonce() {
+      try {
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+          return globalThis.crypto.randomUUID().replace(/-/g, '')
+        }
+        if (typeof globalThis.crypto?.getRandomValues === 'function') {
+          const bytes = new Uint8Array(16)
+          globalThis.crypto.getRandomValues(bytes)
+          return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+        }
+      } catch {
+        // Fallback below for stripped test sandboxes.
+      }
+      return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(
+        0,
+        32,
+      )
+    }
+
+    /**
+     * Build the per-surface guest bridge bootstrap wrapped around the static
+     * content bundle. The host handle lives under a random non-enumerable key
+     * and every host call (`drain`, `resolve`, `receive`) requires the per-webview
+     * `nonce`; `content/main.js` captures and deletes `__DSH_ANNO_BRIDGE__` on
+     * boot so third-party page scripts cannot discover or call it.
+     * @param {string} nonce
+     * @param {string} hostKey
+     * @param {number} [timeoutMs]
+     */
+    function createGuestBootstrapScript(nonce, hostKey, timeoutMs = 15_000) {
+      const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : 15_000
+      return `;(function installGuestBridge(global) {
+  const HOST_KEY = ${JSON.stringify(hostKey)}
+  const NONCE = ${JSON.stringify(nonce)}
+  if (Object.prototype.hasOwnProperty.call(global, HOST_KEY)) return
+  let nextId = 1
+  const outbox = []
+  const pending = new Map()
+  const listeners = new Set()
+
+  function send(message) {
+    const id = nextId++
+    return new Promise((resolve) => {
+      const timer = global.setTimeout(() => {
+        pending.delete(id)
+        resolve(undefined)
+      }, ${safeTimeout})
+      pending.set(id, { resolve, timer })
+      outbox.push({ id, message })
+    })
+  }
+
+  function onMessage(listener) {
+    if (typeof listener === 'function') listeners.add(listener)
+  }
+
+  function drain(token) {
+    if (token !== NONCE) return []
+    if (outbox.length === 0) return []
+    return outbox.splice(0, outbox.length)
+  }
+
+  function resolve(token, id, reply) {
+    if (token !== NONCE) return false
+    const entry = pending.get(id)
+    if (!entry) return false
+    pending.delete(id)
+    global.clearTimeout(entry.timer)
+    entry.resolve(reply)
+    return true
+  }
+
+  function receive(token, message) {
+    if (token !== NONCE) return undefined
+    const ns = global.__DSH_ANNO__
+    if (ns && typeof ns.receive === 'function') {
+      try {
+        return ns.receive(message)
+      } catch {
+        return undefined
+      }
+    }
+    for (const listener of listeners) {
+      try {
+        listener(message)
+      } catch {
+        // Isolate host listener failures.
+      }
+    }
+    return undefined
+  }
+
+  Object.defineProperty(global, HOST_KEY, {
+    value: Object.freeze({ drain, resolve, receive }),
+    enumerable: false,
+    configurable: true,
+    writable: false,
+  })
+  global.__DSH_ANNO_BRIDGE__ = { surface: 'guest', send, onMessage }
+})(globalThis);\n`
+    }
+
+    /**
+     * Capture a cropped PNG screenshot of an embedded `<webview>` target via
+     * Electron's `webview.capturePage(rect)`. Returns `null` when unavailable
+     * or on timeout so annotation submission degrades cleanly instead of failing.
+     * @param {any} webview
+     * @param {{ x?: number, y?: number, w?: number, h?: number } | null | undefined} cropRect
+     * @returns {Promise<{ targetImageB64: string, targetImageMime: string } | null>}
+     */
+    async function captureWebviewTargetImage(webview, cropRect) {
+      if (!webview || typeof webview.capturePage !== 'function') return null
+      const rect =
+        cropRect &&
+        typeof cropRect === 'object' &&
+        Number.isFinite(cropRect.w) &&
+        Number.isFinite(cropRect.h) &&
+        cropRect.w > 0 &&
+        cropRect.h > 0
+          ? {
+              x: Math.max(0, Math.round(Number(cropRect.x) || 0)),
+              y: Math.max(0, Math.round(Number(cropRect.y) || 0)),
+              width: Math.max(1, Math.round(cropRect.w)),
+              height: Math.max(1, Math.round(cropRect.h)),
+            }
+          : undefined
+      let timer = 0
+      try {
+        const image = await Promise.race([
+          Promise.resolve(rect ? webview.capturePage(rect) : webview.capturePage()),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('capture timeout')), CAPTURE_TIMEOUT_MS)
+          }),
+        ])
+        if (!image) return null
+        if (typeof image.isEmpty === 'function' && image.isEmpty()) return null
+        if (typeof image.toDataURL === 'function') {
+          const dataUrl = String(image.toDataURL() || '')
+          const prefix = 'data:image/png;base64,'
+          const b64 = dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : dataUrl.split(',')[1] || ''
+          if (b64 !== '') return { targetImageB64: b64, targetImageMime: 'image/png' }
+        }
+        if (typeof image.toPNG === 'function') {
+          const buf = image.toPNG()
+          if (buf && buf.length > 0) {
+            const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+            let binary = ''
+            for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
+            if (typeof globalThis.btoa === 'function') {
+              return { targetImageB64: globalThis.btoa(binary), targetImageMime: 'image/png' }
+            }
+            if (typeof Buffer !== 'undefined') {
+              return { targetImageB64: Buffer.from(bytes).toString('base64'), targetImageMime: 'image/png' }
+            }
+          }
+        }
+        return null
+      } catch {
+        return null
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
 
     function fetchWebviewBundle() {
       if (cachedWebviewBundlePromise === null) {
@@ -785,15 +970,23 @@ window.__ModuleLoader__.load({
       return cachedWebviewBundlePromise
     }
 
-    /** @param {any} message */
-    async function sendWebviewRpc(message) {
+    /**
+     * @param {any} message
+     * @param {{ surface?: 'host' | 'guest', guestUrl?: string }} [meta]
+     */
+    async function sendWebviewRpc(message, meta = {}) {
       try {
+        const payload = {
+          ...(message && typeof message === 'object' ? message : {}),
+          surface: meta.surface === 'host' ? 'host' : 'guest',
+          ...(typeof meta.guestUrl === 'string' && meta.guestUrl !== '' ? { guestUrl: meta.guestUrl } : {}),
+        }
         const response = await fetch(`${window.location.origin}${WEBVIEW_RPC_PATH}`, {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(message),
+          body: JSON.stringify(payload),
         })
         const data = await response.json().catch(() => null)
         if (!response.ok) {
@@ -808,11 +1001,14 @@ window.__ModuleLoader__.load({
     /**
      * Read DSH's active theme tokens (`--dsw-*`, respecting both the built-in
      * light/dark palette and any user skin plugin) and map them to the HUD's
-     * Shadow DOM CSS custom properties.
+     * Shadow DOM CSS custom properties. Falls back to DSH neutral charcoal on
+     * DSH Desktop when `--dsw-*` variables are not yet mounted.
      * @returns {Record<string, string>}
      */
     function readHostThemeTokens() {
-      if (typeof window.getComputedStyle !== 'function' || !document.documentElement) return {}
+      if (typeof window.getComputedStyle !== 'function' || !document.documentElement) {
+        return isDshDesktopHost() ? { ...DSH_CHARCOAL_FALLBACK } : {}
+      }
       const style = window.getComputedStyle(document.documentElement)
       const pick = (...names) => {
         for (const name of names) {
@@ -843,7 +1039,9 @@ window.__ModuleLoader__.load({
       const elevation = pick('--dsw-elevation-panel')
       const fontFamily = pick('--dsw-font-family')
 
-      if (!bgLayer1 && !labelPrimary && !accent) return {}
+      if (!bgLayer1 && !labelPrimary && !accent) {
+        return isDshDesktopHost() ? { ...DSH_CHARCOAL_FALLBACK } : {}
+      }
 
       const isDark = document.body ? document.body.hasAttribute('data-ds-dark-theme') : true
       /** @type {Record<string, string>} */
@@ -899,13 +1097,13 @@ window.__ModuleLoader__.load({
       return tokens
     }
 
-    /** True when running inside DSH Desktop's Electron renderer (not a regular web browser). */
+    /**
+     * True only when running inside DSH Desktop's own `dsh-app://` renderer,
+     * never matching arbitrary Electron-based browsers or regular web GUIs.
+     */
     function isDshDesktopHost() {
       try {
-        const protocol = String(window.location?.protocol || '')
-        if (protocol === 'dsh-app:') return true
-        const ua = String(window.navigator?.userAgent || '')
-        return /\bElectron\b/i.test(ua)
+        return String(window.location?.protocol || '') === 'dsh-app:'
       } catch {
         return false
       }
@@ -964,10 +1162,10 @@ window.__ModuleLoader__.load({
      *
      * Owns: global mode sync, hidden sync, single active composer mutex,
      * unified global 1..N badge numbering (`indexMap`), guest HUD suppression,
-     * bulk clear fan-out, theme sync, and SSE event forwarding.
+     * bulk clear fan-out, theme sync, and D24 nudge-to-pull event forwarding.
      *
      * @param {{
-     *   sendRpc: (message: any) => Promise<any>,
+     *   sendRpc: (message: any, meta?: { surface?: 'host' | 'guest', guestUrl?: string }) => Promise<any>,
      *   readThemeTokens?: () => Record<string, string>,
      *   readHostHudOffset?: () => Record<string, string>,
      * }} options
@@ -1097,12 +1295,16 @@ window.__ModuleLoader__.load({
 
       /**
        * Single entry point for every outbound message from any surface (host or `<webview>`).
-       * Coordinator-only messages are handled locally; protocol RPCs are forwarded to `sendRpc`.
+       * Coordinator-only messages are handled locally; protocol RPCs are forwarded to `sendRpc`
+       * with explicit surface privilege metadata (`host` vs restricted `guest`).
        * @param {any} surfaceId
        * @param {any} message
+       * @param {{ guestUrl?: string }} [meta]
        */
-      function handleOutbound(surfaceId, message) {
+      function handleOutbound(surfaceId, message, meta = {}) {
         const type = message && typeof message === 'object' ? message.type : ''
+        const surface = surfaces.get(surfaceId)
+        const isHost = surface?.isHost === true
         switch (type) {
           case 'anno.mode.changed': {
             active = message.active === true
@@ -1118,10 +1320,12 @@ window.__ModuleLoader__.load({
             return Promise.resolve({ ok: true })
           }
           case 'anno.clear.request': {
+            // Only the trusted host HUD may fan out bulk clear requests.
+            if (!isHost) return Promise.resolve({ ok: false, error: 'Forbidden for guest surface' })
             const kind = message.kind === 'resolved' ? 'resolved' : 'all'
-            for (const [id, surface] of [...surfaces.entries()]) {
-              if (id !== surfaceId && !surface.isHost) {
-                void deliver(surface, { type: 'anno.clear', kind })
+            for (const [id, target] of [...surfaces.entries()]) {
+              if (id !== surfaceId && !target.isHost) {
+                void deliver(target, { type: 'anno.clear', kind })
               }
             }
             return Promise.resolve({ ok: true })
@@ -1143,31 +1347,49 @@ window.__ModuleLoader__.load({
             // A navigated or reloaded surface starts with a fresh document; drop
             // any stale counts/records cached from its previous URL immediately.
             if (recordsBySurface.delete(surfaceId)) syncCountsAndNumbers()
-            return sendRpc(message)
+            return sendRpc(message, { surface: isHost ? 'host' : 'guest', guestUrl: meta.guestUrl })
           }
-          default:
-            return sendRpc(message)
+          default: {
+            if (!isHost && !GUEST_ALLOWED_RPC.has(type)) {
+              return Promise.resolve({ ok: false, error: `Forbidden for guest surface: ${String(type)}` })
+            }
+            return sendRpc(message, { surface: isHost ? 'host' : 'guest', guestUrl: meta.guestUrl })
+          }
         }
       }
 
-      /** Forward a host SSE event (`anno.event`, `pick.request`, `pick.cancel`) to every surface. */
+      /**
+       * Forward a D24 host SSE nudge (`anno.nudge`, `pick.nudge`) by pulling
+       * authoritative state over same-origin HTTP instead of carrying payloads
+       * inside SSE frames.
+       */
       function forwardHostEvent(event) {
         if (!event || typeof event !== 'object') return
-        let forwarded = null
-        if (event.t === 'anno.event') {
-          forwarded = { type: 'anno.event', event: event.type, record: event.record, seq: event.seq }
-        } else if (event.t === 'pick.request') {
-          forwarded = {
-            type: 'anno.pick.request',
-            pickId: event.pickId,
-            prompt: event.prompt,
-            mode: event.mode,
-            timeoutMs: event.timeoutMs,
-          }
-        } else if (event.t === 'pick.cancel') {
-          forwarded = { type: 'anno.pick.cancel', pickId: event.pickId, reason: event.reason }
+        if (event.t === 'anno.nudge') {
+          broadcastAll({ type: 'anno.refresh' })
+          return
         }
-        if (forwarded) broadcastAll(forwarded)
+        if (event.t === 'pick.nudge') {
+          if (event.cancelled === true) {
+            broadcastAll({ type: 'anno.pick.cancel', pickId: event.pickId, reason: 'cancelled' })
+            return
+          }
+          void Promise.resolve(sendRpc({ type: 'anno.picks' }, { surface: 'host' }))
+            .then((reply) => {
+              const picks = Array.isArray(reply?.picks) ? reply.picks : []
+              const match = event.pickId ? picks.find((p) => p && p.pickId === event.pickId) : picks[0]
+              if (match) {
+                broadcastAll({
+                  type: 'anno.pick.request',
+                  pickId: match.pickId,
+                  prompt: match.prompt,
+                  mode: match.mode,
+                  timeoutMs: match.timeoutMs,
+                })
+              }
+            })
+            .catch(() => {})
+        }
       }
 
       /** Re-read host theme tokens and push to all surfaces if changed. */
@@ -1207,11 +1429,16 @@ window.__ModuleLoader__.load({
     /**
      * Mount DSH Desktop's unified annotation layer:
      * 1. Host self-annotation surface (`dsh-app://app/`).
-     * 2. Persistent `<webview>` guest discovery and RPC bridge.
-     * 3. Shared `createSurfaceCoordinator` synchronizing mode, numbering, composer mutex, theme, and SSE.
+     * 2. Persistent `<webview>` guest discovery and nonce-isolated RPC bridge.
+     * 3. Shared `createSurfaceCoordinator` synchronizing mode, numbering, composer mutex, theme, and SSE nudges.
+     *
+     * Skipped completely on regular Web GUI hosts so non-Desktop sessions incur
+     * zero MutationObserver or polling overhead.
      * @returns {() => void} disposer
      */
     function mountDesktopAnnotation() {
+      if (!isDshDesktopHost()) return () => {}
+
       const coordinator = createSurfaceCoordinator({
         sendRpc: sendWebviewRpc,
         readThemeTokens: readHostThemeTokens,
@@ -1226,7 +1453,6 @@ window.__ModuleLoader__.load({
       let selfBundleScript = null
 
       function mountHostSurface() {
-        if (!isDshDesktopHost()) return
         if (window.__DSH_ANNO__?.booted) {
           if (typeof window.__DSH_ANNO_HOST__?.receive === 'function') {
             coordinator.registerSurface({
@@ -1290,7 +1516,10 @@ window.__ModuleLoader__.load({
         script.dataset.dshAnno = 'self-bundle'
         script.src = `${window.location.origin}${WEBVIEW_BUNDLE_PATH}`
         script.onload = registerHost
-        script.onerror = () => trace('host-self-failed')
+        script.onerror = () => {
+          console.warn('dsh-marker: failed to load host annotation bundle from', WEBVIEW_BUNDLE_PATH)
+          trace('host-self-failed')
+        }
         selfBundleScript = script
         document.head.appendChild(script)
       }
@@ -1300,27 +1529,68 @@ window.__ModuleLoader__.load({
         if (typeof webview.executeJavaScript !== 'function') return
         attachedWebviews.add(webview)
 
+        const nonce = randomNonce()
+        const hostKey = `__dsh_anno_h_${nonce}`
+        const drainExpr = `globalThis[${JSON.stringify(hostKey)}] ? globalThis[${JSON.stringify(hostKey)}].drain(${JSON.stringify(nonce)}) : []`
+
         let localDisposed = false
         let draining = false
         let pollTimer = 0
+        let idleTicks = 0
+
+        function nextPollDelay() {
+          if (coordinator.getState().active || idleTicks === 0) return WEBVIEW_POLL_ACTIVE_MS
+          if (idleTicks < 4) return WEBVIEW_POLL_IDLE_MS
+          return WEBVIEW_POLL_MAX_MS
+        }
+
+        function schedulePoll() {
+          if (disposed || localDisposed || pollTimer) return
+          if (typeof document !== 'undefined' && document.hidden === true) return
+          pollTimer = setTimeout(() => {
+            pollTimer = 0
+            void drainOnce().finally(() => schedulePoll())
+          }, nextPollDelay())
+        }
+
+        function wakePoll() {
+          idleTicks = 0
+          if (pollTimer) {
+            clearTimeout(pollTimer)
+            pollTimer = 0
+          }
+          schedulePoll()
+        }
 
         async function drainOnce() {
           if (disposed || localDisposed || draining) return
+          if (typeof document !== 'undefined' && document.hidden === true) return
           draining = true
           try {
-            const items = await webview.executeJavaScript(WEBVIEW_DRAIN_EXPR)
-            if (!Array.isArray(items) || items.length === 0) return
+            const items = await webview.executeJavaScript(drainExpr)
+            if (!Array.isArray(items) || items.length === 0) {
+              idleTicks = Math.min(idleTicks + 1, 10)
+              return
+            }
+            idleTicks = 0
+            const guestUrl = typeof webview.getURL === 'function' ? String(webview.getURL() || '') : ''
             for (const item of items) {
               if (disposed || localDisposed) return
               if (!item || typeof item !== 'object') continue
-              const reply = await coordinator.handleOutbound(webview, item.message)
+              let outbound = item.message
+              if (outbound && typeof outbound === 'object' && outbound.type === 'anno.submit') {
+                const shot = await captureWebviewTargetImage(webview, outbound.cropRect)
+                if (shot) outbound = { ...outbound, ...shot }
+              }
+              const reply = await coordinator.handleOutbound(webview, outbound, { guestUrl })
               if (disposed || localDisposed) return
               await webview.executeJavaScript(
-                `globalThis.__DSH_ANNO_HOST__ && globalThis.__DSH_ANNO_HOST__.resolve(${JSON.stringify(item.id)}, ${JSON.stringify(reply ?? null)})`,
+                `globalThis[${JSON.stringify(hostKey)}] && globalThis[${JSON.stringify(hostKey)}].resolve(${JSON.stringify(nonce)}, ${JSON.stringify(item.id)}, ${JSON.stringify(reply ?? null)})`,
               )
             }
           } catch {
-            // Guest may be navigating or not yet dom-ready; next tick retries.
+            // Guest may be navigating or not yet dom-ready; back off until next event/tick.
+            idleTicks = Math.min(idleTicks + 2, 10)
           } finally {
             draining = false
           }
@@ -1330,9 +1600,11 @@ window.__ModuleLoader__.load({
           if (disposed || localDisposed) return
           try {
             await webview.executeJavaScript(
-              `globalThis.__DSH_ANNO_HOST__ && globalThis.__DSH_ANNO_HOST__.receive(${JSON.stringify(message)})`,
+              `globalThis[${JSON.stringify(hostKey)}] && globalThis[${JSON.stringify(hostKey)}].receive(${JSON.stringify(nonce)}, ${JSON.stringify(message)})`,
             )
+            idleTicks = 0
             await drainOnce()
+            wakePoll()
           } catch {
             // Guest may be mid-navigation.
           }
@@ -1342,12 +1614,22 @@ window.__ModuleLoader__.load({
 
         async function inject() {
           if (disposed || localDisposed) return
+          let bundle
           try {
-            const bundle = await fetchWebviewBundle()
-            if (disposed || localDisposed) return
-            await webview.executeJavaScript(bundle)
+            bundle = await fetchWebviewBundle()
+          } catch (error) {
+            console.warn('dsh-marker: failed to fetch webview bundle:', error)
+            trace('webview-bundle-failed')
+            return
+          }
+          if (disposed || localDisposed) return
+          try {
+            const payload = `${createGuestBootstrapScript(nonce, hostKey)}${bundle}`
+            await webview.executeJavaScript(payload)
             coordinator.syncSurfaceState(surface)
+            idleTicks = 0
             await drainOnce()
+            wakePoll()
             trace('webview-injected')
           } catch {
             // Guest not ready yet; dom-ready / did-finish-load will retry.
@@ -1356,6 +1638,9 @@ window.__ModuleLoader__.load({
 
         const onReady = () => void inject()
         const onDestroyed = () => disposeOne()
+        const onVisibility = () => {
+          if (document.hidden !== true) wakePoll()
+        }
 
         function disposeOne() {
           if (localDisposed) return
@@ -1364,18 +1649,24 @@ window.__ModuleLoader__.load({
           webviewDisposers.delete(webview)
           coordinator.unregisterSurface(webview)
           if (pollTimer) {
-            clearInterval(pollTimer)
+            clearTimeout(pollTimer)
             pollTimer = 0
           }
           webview.removeEventListener?.('dom-ready', onReady)
           webview.removeEventListener?.('did-finish-load', onReady)
           webview.removeEventListener?.('destroyed', onDestroyed)
+          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibility)
+          }
         }
 
         webview.addEventListener?.('dom-ready', onReady)
         webview.addEventListener?.('did-finish-load', onReady)
         webview.addEventListener?.('destroyed', onDestroyed)
-        pollTimer = setInterval(() => void drainOnce(), WEBVIEW_POLL_MS)
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibility)
+        }
+        schedulePoll()
         webviewDisposers.set(webview, disposeOne)
         coordinator.registerSurface(surface)
         void inject()
@@ -1458,6 +1749,10 @@ window.__ModuleLoader__.load({
       isDshDesktopHost,
       /** Pure multi-surface desktop coordinator; exported for its unit test. */
       createSurfaceCoordinator,
+      /** Per-surface nonce guest bootstrap builder; exported for its unit test. */
+      createGuestBootstrapScript,
+      /** Electron `<webview>` screenshot capture helper; exported for its unit test. */
+      captureWebviewTargetImage,
       apply(ctx) {
         window.__DSH_ANNO_CONTEXT__ = ctx
         mark('data-dsh-anno-hovercard', HoverCard === undefined ? 'unavailable' : 'primitives')

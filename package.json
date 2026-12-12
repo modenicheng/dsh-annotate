@@ -17,6 +17,7 @@
     "icons": "node scripts/build-icons.mjs",
     "build:extension": "node scripts/build-extension.mjs",
     "sync-protocol": "node scripts/sync-protocol.mjs",
+    "sync-webview-bundle": "node scripts/sync-webview-bundle.mjs",
     "hooks:install": "git config core.hooksPath .githooks"
   },
   "engines": {

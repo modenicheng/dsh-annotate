@@ -97,8 +97,14 @@ export async function apply(ctx, config = {}) {
     instanceId,
     logger,
     onBroadcast: (frame) => {
-      if (frame?.t === 'anno.event' || frame?.t === 'pick.request' || frame?.t === 'pick.cancel') {
-        events.publish(frame)
+      // D24: SSE carries a lightweight nudge only, never full record or pick
+      // payloads; the page pulls authoritative state over same-origin HTTP.
+      if (frame?.t === 'anno.event') {
+        events.publish({ t: 'anno.nudge', seq: frame.seq })
+      } else if (frame?.t === 'pick.request') {
+        events.publish({ t: 'pick.nudge', pickId: frame.pickId })
+      } else if (frame?.t === 'pick.cancel') {
+        events.publish({ t: 'pick.nudge', pickId: frame.pickId, cancelled: true })
       }
     },
     hasExternalClients: () => events.stats().clients > 0,

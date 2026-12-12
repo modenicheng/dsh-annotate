@@ -113,4 +113,6 @@ export const EMBEDDED_WEBVIEW_MESSAGES = {
   composerOpened: 'anno.composer.opened',
   /** Ask another surface to close its open composer and locked outline. */
   composerClose: 'anno.composer.close',
+  /** Ask a surface to pull fresh records for its current URL after a host nudge (D24). */
+  refresh: 'anno.refresh',
 }

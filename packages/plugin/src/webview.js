@@ -1,23 +1,41 @@
 /**
- * Host-side routes for DSH Desktop's embedded `<webview>` annotation layer.
+ * Host-side routes for DSH Desktop's host and embedded `<webview>` annotation
+ * layers.
  *
  * The embedded browser runs inside the Host's own GUI (`dsh-app://app/`), where
  * `packages/plugin/client.js` already holds same-origin session trust via
- * `pageGate` and an open SSE stream (`/ext/anno/events`). Serving the content
- * bundle and forwarding guest RPC messages behind that same gate removes any
- * dependency on reading `$DSH_HOME/ext-bridge-token` from the renderer process
- * while reusing the exact Host store, session catalog, provisioner, and
- * mention-queue pipeline.
+ * `pageGate` and an open SSE stream (`/ext/anno/events`). Serving the
+ * pre-generated content bundle (`./webview-bundle.js`, D3) from inside this
+ * package avoids any runtime dependency on monorepo sibling directories after
+ * `dsh plugin add dsh-marker`.
+ *
+ * Security boundary: `<webview>` guest scripts run inside third-party pages and
+ * are therefore restricted to a minimal RPC whitelist (`GUEST_ALLOWED_TYPES`),
+ * bound to the webview's actual URL, and stripped of arbitrary session routing.
+ * Privileged operations (`anno.sessions`, `anno.session.create`, `anno.fs.dirs`,
+ * `anno.mutate`, `anno.picks`) are accepted only on the trusted `host` surface.
  *
  * @module dsh-marker/webview
  */
 
+import { readFile } from 'node:fs/promises'
+
 import { focusedSession } from './focus.js'
-import { LIMITS, validateDirsPath, validateSessionCreateRequest } from './protocol.js'
+import { LIMITS, sameDocument, validateDirsPath, validateSessionCreateRequest } from './protocol.js'
 import { defaultId } from './sessions.js'
 
 export const WEBVIEW_BUNDLE_PATH = '/ext/anno/webview/bundle.js'
 export const WEBVIEW_RPC_PATH = '/ext/anno/webview/rpc'
+
+/**
+ * Minimal RPC allowlist for untrusted `<webview>` guest surfaces.
+ * Management, filesystem, session-catalog, and mutation RPCs are explicitly
+ * excluded so a compromised or malicious embedded page cannot enumerate
+ * directories, list/create sessions, or delete/edit existing annotations.
+ */
+export const GUEST_ALLOWED_TYPES = Object.freeze(
+  new Set(['anno.content.ready', 'anno.query', 'anno.status', 'anno.submit', 'anno.pick.result']),
+)
 
 const MAX_RPC_BODY_BYTES = LIMITS.imageBase64Chars + 64 * 1024
 
@@ -28,18 +46,17 @@ const CONNECTED_STATUS = Object.freeze({
 })
 
 /**
- * Default bundle loader: reuses `packages/injector-dsh`'s `buildContentBundle()`
- * inside the monorepo so the content-script load order and guest bridge shim
- * stay a single source of truth.
+ * Default bundle loader: reads the pre-generated classic content-script bundle
+ * shipped inside `packages/plugin/src/webview-bundle.js` (D3). Works identically
+ * inside the monorepo and when installed standalone from npm.
  * @returns {Promise<string>}
  */
-async function defaultBundleLoader() {
-  const mod = await import('../../injector-dsh/src/bundle.js')
-  return mod.buildContentBundle()
+export async function defaultBundleLoader() {
+  return readFile(new URL('./webview-bundle.js', import.meta.url), 'utf8')
 }
 
 /**
- * Build the RPC dispatcher for guest `<webview>` messages.
+ * Build the RPC dispatcher for DSH Desktop host and guest `<webview>` messages.
  * @param {object} options
  * @param {any} options.bridge
  * @param {any} [options.catalog]
@@ -50,7 +67,9 @@ async function defaultBundleLoader() {
  */
 export function createWebviewRpcHandler({ bridge, catalog, provisioner, dirBrowser, focus, logger }) {
   /**
-   * Handle one content-script message from the embedded `<webview>`.
+   * Handle one content-script message from the DSH Desktop host or an embedded
+   * `<webview>` guest. Defaults to the restricted `guest` surface when
+   * `surface` is omitted (fail-closed).
    * @param {any} message
    * @returns {Promise<Record<string, any>>}
    */
@@ -58,22 +77,35 @@ export function createWebviewRpcHandler({ bridge, catalog, provisioner, dirBrows
     if (!message || typeof message !== 'object') {
       return { ok: false, error: 'Invalid message' }
     }
+    const surface = message.surface === 'host' ? 'host' : 'guest'
+    const guestUrl = typeof message.guestUrl === 'string' && message.guestUrl !== '' ? message.guestUrl : ''
     const type = message.type
+
+    if (surface !== 'host' && !GUEST_ALLOWED_TYPES.has(type)) {
+      return { ok: false, error: `Forbidden for guest surface: ${String(type)}` }
+    }
+
     try {
       switch (type) {
         case 'anno.content.ready': {
           if (message.restricted === true) {
             return { ok: true, records: [], status: { ...CONNECTED_STATUS } }
           }
-          const records = bridge.queryRecords(String(message.url ?? ''))
+          const queryUrl = surface === 'guest' && guestUrl !== '' ? guestUrl : String(message.url ?? '')
+          const records = bridge.queryRecords(queryUrl)
           return { ok: true, records, status: { ...CONNECTED_STATUS } }
         }
         case 'anno.query': {
-          const records = bridge.queryRecords(String(message.url ?? ''))
+          const queryUrl = surface === 'guest' && guestUrl !== '' ? guestUrl : String(message.url ?? '')
+          const records = bridge.queryRecords(queryUrl)
           return { ok: true, records }
         }
         case 'anno.status': {
           return { ok: true, ...CONNECTED_STATUS }
+        }
+        case 'anno.picks': {
+          const picks = typeof bridge.activePicks === 'function' ? bridge.activePicks() : []
+          return { ok: true, picks }
         }
         case 'anno.mode.changed':
         case 'anno.hidden.changed':
@@ -127,7 +159,22 @@ export function createWebviewRpcHandler({ bridge, catalog, provisioner, dirBrows
           return { ok: true, ...listing }
         }
         case 'anno.submit': {
-          const result = await bridge.createRecord(message.record, {
+          if (!message.record || typeof message.record !== 'object') {
+            return { ok: false, error: 'record must be an object' }
+          }
+          let recordInput = message.record
+          if (surface === 'guest') {
+            if (guestUrl !== '' && !sameDocument(recordInput, guestUrl)) {
+              return { ok: false, error: 'Guest annotation URL does not match active webview document' }
+            }
+            // Strip untrusted routing.sessionId so guest submissions always
+            // route to the host's currently focused session.
+            const routing =
+              recordInput.routing && typeof recordInput.routing === 'object' ? { ...recordInput.routing } : {}
+            delete routing.sessionId
+            recordInput = { ...recordInput, routing }
+          }
+          const result = await bridge.createRecord(recordInput, {
             targetImageB64: message.targetImageB64,
             targetImageMime: message.targetImageMime,
           })
@@ -219,7 +266,7 @@ export function registerWebviewRoutes(
           response.end(request.method === 'HEAD' ? undefined : script)
         })
         .catch((error) => {
-          logger?.warn?.(`annotations: failed to build webview content bundle (${messageOf(error)})`)
+          logger?.warn?.(`annotations: failed to load webview content bundle (${messageOf(error)})`)
           sendJson(response, 500, { ok: false, error: messageOf(error) })
         })
     },

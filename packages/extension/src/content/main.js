@@ -67,6 +67,7 @@
     clearRequest: 'anno.clear.request',
     composerOpened: 'anno.composer.opened',
     composerClose: 'anno.composer.close',
+    refresh: 'anno.refresh',
   }
 
   const api = global.browser || global.chrome || null
@@ -170,11 +171,23 @@
   // ── messaging ──────────────────────────────────────────────────────────────
 
   /**
-   * Optional host-injected transport (`globalThis.__DSH_ANNO_BRIDGE__`) used
-   * when the content scripts are injected into an embedded `<webview>` without
-   * a WebExtension runtime.
+   * Optional host-injected transport captured once at boot and removed from
+   * `globalThis` immediately so arbitrary page scripts inside an embedded
+   * `<webview>` cannot discover or call `window.__DSH_ANNO_BRIDGE__`.
    */
+  const capturedBridge = (() => {
+    const bridge = global.__DSH_ANNO_BRIDGE__
+    if (!bridge || typeof bridge !== 'object') return null
+    try {
+      delete global.__DSH_ANNO_BRIDGE__
+    } catch {
+      // Non-configurable property in a test harness; keep the captured reference.
+    }
+    return bridge
+  })()
+
   function hostBridge() {
+    if (capturedBridge !== null) return capturedBridge
     const bridge = global.__DSH_ANNO_BRIDGE__
     return bridge && typeof bridge === 'object' ? bridge : null
   }
@@ -1119,6 +1132,9 @@
    */
   function loadTargets(force) {
     if (!ui) return Promise.resolve()
+    // Guest `<webview>` surfaces are intentionally restricted from listing
+    // sessions; submissions route to the host's currently focused session.
+    if (hasDesktopBridge() && hostBridge()?.surface === 'guest') return Promise.resolve()
     const failed = (reason) => {
       if (ui) ui.setTargets([], '', reason || t('targetFailed'))
     }
@@ -2366,6 +2382,10 @@
     }
     if (type === EMBEDDED_MSG.clear) {
       handleClear(flat.kind === 'resolved' ? 'resolved' : 'all', { remote: true })
+      return Promise.resolve({ ok: true })
+    }
+    if (type === EMBEDDED_MSG.refresh) {
+      void queryRecords()
       return Promise.resolve({ ok: true })
     }
     return undefined

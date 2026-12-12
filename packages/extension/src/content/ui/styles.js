@@ -47,13 +47,13 @@
   --text-label-lh: 20px;
   --text-caption: 12px;
   --text-caption-lh: 18px;
-  /* Muted text on DSH charcoal chrome: #a1a1aa is >7:1 against #18181b,
-     comfortably above the AA 4.5:1 floor at caption sizes. */
-  --text-dim: #a1a1aa;
-  /* Surfaces, neutral DSH charcoal dark chrome. */
-  --chrome: rgba(24, 24, 27, 0.96);
-  --chrome-solid: #18181b;
-  --panel: #121214;
+  /* Muted text on the dark chrome: #6b7280 measured ~3.7:1 against #111827,
+     under the AA 4.5:1 floor at caption sizes. #9ca3af is ~7:1. */
+  --text-dim: #9ca3af;
+  /* Surfaces, dark chrome. */
+  --chrome: rgba(17, 24, 39, 0.95);
+  --chrome-solid: #111827;
+  --panel: #0b1220;
   --field: rgba(255, 255, 255, 0.05);
   --fill: rgba(255, 255, 255, 0.06);
   --fill-quiet: rgba(255, 255, 255, 0.04);
@@ -64,12 +64,12 @@
   --line-soft: rgba(255, 255, 255, 0.14);
   --line: rgba(255, 255, 255, 0.16);
   --line-strong: rgba(255, 255, 255, 0.18);
-  /* Ink ramp, neutral charcoal. */
-  --ink: #e4e4e7;
-  --ink-hi: #fafafa;
-  --ink-soft: #d4d4d8;
-  --ink-faint: #a1a1aa;
-  --ink-sep: #52525b;
+  /* Ink ramp. */
+  --ink: #e5e7eb;
+  --ink-hi: #f9fafb;
+  --ink-soft: #cbd5e1;
+  --ink-faint: #94a3b8;
+  --ink-sep: #475569;
   --white: #ffffff;
   /* Accent. */
   --accent: #2563eb;
@@ -97,7 +97,7 @@
   --danger-soft-ink: #fecaca;
   --danger-bg: rgba(185, 28, 28, 0.9);
   --danger-wash: rgba(239, 68, 68, 0.2);
-  --mute: #71717a;
+  --mute: #6b7280;
   /* Radii and shadows. */
   --radius-s: 4px;
   --radius-m: 6px;

@@ -412,7 +412,14 @@ export function createBridge({
         picks.delete(pickId)
         signal?.removeEventListener('abort', onAbort)
       }
-      picks.set(pickId, { resolve: settle, reject: fail, timer })
+      const meta = {
+        pickId,
+        mode: mode ?? 'auto',
+        prompt,
+        timeoutMs: budget,
+        sessionId: sessionId ?? '',
+      }
+      picks.set(pickId, { resolve: settle, reject: fail, timer, meta })
       signal?.addEventListener('abort', onAbort, { once: true })
       broadcast({
         t: 'pick.request',
@@ -530,6 +537,7 @@ export function createBridge({
     queryRecords,
     mutateRecord,
     submitPickResult: onPickResult,
+    activePicks: () => [...picks.values()].map((entry) => ({ ...entry.meta })),
     requestPick,
     cancelAllPicks,
     stats() {
