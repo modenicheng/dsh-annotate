@@ -21,6 +21,7 @@ import {
   PROTOCOL_VERSION,
   WS_PATH,
   encodeFrame,
+  newAnnotationId,
   newPickId,
   normalizeRecord,
   parseClientFrame,
@@ -66,7 +67,16 @@ export function describeError(error) {
  * @param {string} [options.instanceId] This process's discovery id, published so a
  *   locator answer can be matched to the health answer of the same host.
  */
-export function createBridge({ store, token, saveImage, onCreated, logger = {}, instanceId }) {
+export function createBridge({
+  store,
+  token,
+  saveImage,
+  onCreated,
+  onBroadcast,
+  hasExternalClients,
+  logger = {},
+  instanceId,
+}) {
   const log = {
     info: logger.info ?? (() => {}),
     warn: logger.warn ?? (() => {}),
@@ -89,6 +99,13 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
   /** @param {any} frame */
   function broadcast(frame) {
     for (const client of clients) if (client.authed) send(client, frame)
+    if (typeof onBroadcast === 'function') {
+      try {
+        onBroadcast(frame)
+      } catch {
+        // An external subscriber's failure must not disrupt WS fan-out.
+      }
+    }
   }
 
   /** @param {string} type @param {any} record @param {number} seq */
@@ -216,20 +233,20 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
    * @param {any} client
    * @param {any} frame
    */
-  async function onCreate(client, frame) {
-    const record = normalizeRecord(frame.record)
+  async function createRecord(rawRecord, imageOpts = {}) {
+    const draft = rawRecord && typeof rawRecord === 'object' ? { ...rawRecord } : {}
+    if (typeof draft.id !== 'string' || draft.id === '') draft.id = newAnnotationId()
+    const record = normalizeRecord(draft)
     const existing = store.get(record.id)
     if (existing !== undefined) {
-      // Offline replay is expected: the same id may arrive twice.
-      send(client, { t: 'anno.ack', reqId: frame.reqId, id: record.id, seq: store.seq, state: existing.state })
-      return
+      return { record: toWire(existing), seq: store.seq, state: existing.state, duplicate: true }
     }
 
-    if (typeof frame.targetImageB64 === 'string' && saveImage !== undefined) {
+    if (typeof imageOpts.targetImageB64 === 'string' && saveImage !== undefined) {
       try {
         const ref = await saveImage({
-          data: Buffer.from(frame.targetImageB64, 'base64'),
-          mediaType: imageMediaType(frame.targetImageMime),
+          data: Buffer.from(imageOpts.targetImageB64, 'base64'),
+          mediaType: imageMediaType(imageOpts.targetImageMime),
           name: `${record.id}.png`,
         })
         await store.setImage(record.id, ref)
@@ -241,7 +258,6 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
     }
 
     const seq = await store.put(record)
-    send(client, { t: 'anno.ack', reqId: frame.reqId, id: record.id, seq, state: record.state })
     broadcastEvent('created', record, seq)
     // A routed annotation is also handed to the Web Client's queue; a delivery
     // failure must not fail the annotation itself.
@@ -253,20 +269,34 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
       }
     }
     void store.maybeCompact().catch(() => {})
+    return { record: toWire(store.get(record.id) ?? record), seq, state: record.state, duplicate: false }
+  }
+
+  async function onCreate(client, frame) {
+    const result = await createRecord(frame.record, {
+      targetImageB64: frame.targetImageB64,
+      targetImageMime: frame.targetImageMime,
+    })
+    send(client, { t: 'anno.ack', reqId: frame.reqId, id: result.record.id, seq: result.seq, state: result.state })
   }
 
   /**
    * @param {any} client
    * @param {any} frame
    */
-  async function onQuery(client, frame) {
-    const url = typeof frame.url === 'string' ? frame.url : ''
+  function queryRecords(rawUrl) {
+    const url = typeof rawUrl === 'string' ? rawUrl : ''
     const all = store.list({ status: 'all', limit: LIMITS.listLimit })
     const records = url === '' ? all : all.filter((record) => sameDocument(record, url))
+    return records.map(toWire)
+  }
+
+  async function onQuery(client, frame) {
+    const records = queryRecords(frame.url)
     send(client, {
       t: 'anno.query.ok',
       reqId: frame.reqId,
-      records: records.map(toWire),
+      records,
       openCount: records.filter((record) => record.state === 'open').length,
     })
   }
@@ -275,17 +305,15 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
    * @param {any} client
    * @param {any} frame
    */
-  async function onMutate(client, frame) {
+  async function mutateRecord(frame) {
     const current = store.get(frame.id)
     if (current === undefined) {
-      send(client, { t: 'error', code: 'not-found', message: `no annotation ${frame.id}` })
-      return
+      return { ok: false, code: 'not-found', error: `no annotation ${frame.id}` }
     }
     if (frame.action === 'delete') {
       await store.delete(frame.id)
       broadcastEvent('deleted', { ...current, id: frame.id }, store.seq)
-      send(client, { t: 'anno.ack', reqId: frame.reqId, id: frame.id, seq: store.seq, state: 'deleted' })
-      return
+      return { ok: true, id: frame.id, seq: store.seq, state: 'deleted' }
     }
     /** @type {Record<string, any>} */
     const patch = { updatedAt: new Date().toISOString() }
@@ -314,14 +342,21 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
         patch.comment = String(frame.comment)
         break
       default:
-        // An unknown action must not fall through to the patch below: that
-        // would touch updatedAt, broadcast an empty update, and ack success.
-        reject(client, `unknown mutate action ${String(frame.action)}`)
-        return
+        return { ok: false, code: 'protocol', error: `unknown mutate action ${String(frame.action)}` }
     }
     const updated = await store.patch(frame.id, patch)
-    send(client, { t: 'anno.ack', reqId: frame.reqId, id: frame.id, seq: store.seq, state: updated?.state })
     broadcastEvent('updated', updated, store.seq)
+    return { ok: true, id: frame.id, seq: store.seq, state: updated?.state }
+  }
+
+  async function onMutate(client, frame) {
+    const result = await mutateRecord(frame)
+    if (!result.ok) {
+      if (result.code === 'not-found') send(client, { t: 'error', code: 'not-found', message: result.error })
+      else reject(client, result.error)
+      return
+    }
+    send(client, { t: 'anno.ack', reqId: frame.reqId, id: result.id, seq: result.seq, state: result.state })
   }
 
   /** @param {any} frame */
@@ -344,7 +379,7 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
    */
   function requestPick({ mode, prompt, timeoutMs, sessionId, signal }) {
     const authed = [...clients].filter((client) => client.authed)
-    if (authed.length === 0) {
+    if (authed.length === 0 && hasExternalClients?.() !== true) {
       return Promise.reject(new Error('no browser connected: open Firefox/Zen with the dsh-marker extension'))
     }
     if (signal?.aborted === true) return Promise.reject(new Error('cancelled'))
@@ -377,7 +412,14 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
         picks.delete(pickId)
         signal?.removeEventListener('abort', onAbort)
       }
-      picks.set(pickId, { resolve: settle, reject: fail, timer })
+      const meta = {
+        pickId,
+        mode: mode ?? 'auto',
+        prompt,
+        timeoutMs: budget,
+        sessionId: sessionId ?? '',
+      }
+      picks.set(pickId, { resolve: settle, reject: fail, timer, meta })
       signal?.addEventListener('abort', onAbort, { once: true })
       broadcast({
         t: 'pick.request',
@@ -491,6 +533,11 @@ export function createBridge({ store, token, saveImage, onCreated, logger = {}, 
   return {
     attach,
     broadcast,
+    createRecord,
+    queryRecords,
+    mutateRecord,
+    submitPickResult: onPickResult,
+    activePicks: () => [...picks.values()].map((entry) => ({ ...entry.meta })),
     requestPick,
     cancelAllPicks,
     stats() {

@@ -29,6 +29,7 @@ import { createMentionQueue, registerQueueRoutes } from './src/queue.js'
 import { createSessionCatalog, registerSessionsRoute } from './src/sessions.js'
 import { createPageGate } from './src/pagegate.js'
 import { createTools } from './src/tools.js'
+import { registerWebviewRoutes } from './src/webview.js'
 import { LOCATE_HOST, describeAnchor, formatAnnoMention } from './src/protocol.js'
 
 export const name = 'dsh-marker'
@@ -95,6 +96,18 @@ export async function apply(ctx, config = {}) {
     token,
     instanceId,
     logger,
+    onBroadcast: (frame) => {
+      // D24: SSE carries a lightweight nudge only, never full record or pick
+      // payloads; the page pulls authoritative state over same-origin HTTP.
+      if (frame?.t === 'anno.event') {
+        events.publish({ t: 'anno.nudge', seq: frame.seq })
+      } else if (frame?.t === 'pick.request') {
+        events.publish({ t: 'pick.nudge', pickId: frame.pickId })
+      } else if (frame?.t === 'pick.cancel') {
+        events.publish({ t: 'pick.nudge', pickId: frame.pickId, cancelled: true })
+      }
+    },
+    hasExternalClients: () => events.stats().clients > 0,
     onCreated: async (record) => {
       const routed = record.routing?.sessionId
       // An annotation with no target still has one the user would have picked:
@@ -154,12 +167,29 @@ export async function apply(ctx, config = {}) {
     'dsh-marker: annotation mentions',
   )
 
+  /** @type {any} */
+  let connectionWithAuth
+  ctx.inject(['connection', 'connection.authentication'], (connCtx) => {
+    connectionWithAuth = connCtx.connection
+    return () => {
+      connectionWithAuth = undefined
+    }
+  })
+
   ctx.inject(['webServer'], (webCtx) => {
     // The five GUI routes share one gate: the host Connection fence where it
     // exists (Host/Origin checks against rebinding, plus the browser session
     // the page holds), the same-origin header where it does not. Read per
     // request because plugin load order is a deployment fact.
-    const pageGate = createPageGate({ get: (service) => ctx.get(service), logger })
+    const pageGate = createPageGate({
+      get: (service) => {
+        if (service !== 'connection') return ctx.get(service)
+        if (connectionWithAuth !== undefined) return connectionWithAuth
+        const raw = ctx.get('connection')
+        return typeof raw?.requestRejection === 'function' ? raw : undefined
+      },
+      logger,
+    })
 
     webCtx.effect(() => bridge.attach(webCtx.webServer), 'dsh-marker: /ext/anno bridge')
     webCtx.effect(
@@ -211,6 +241,19 @@ export async function apply(ctx, config = {}) {
           },
         }),
       'dsh-marker: /ext/anno/item and /ext/anno/image',
+    )
+    webCtx.effect(
+      () =>
+        registerWebviewRoutes(webCtx.webServer, {
+          bridge,
+          catalog,
+          provisioner,
+          dirBrowser,
+          focus,
+          gate: pageGate,
+          logger,
+        }),
+      'dsh-marker: /ext/anno/webview bridge',
     )
     logger.info?.(`annotations: listening on ${webCtx.webServer.getOrigin?.() ?? 'the host webserver'}`)
 

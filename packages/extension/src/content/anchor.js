@@ -896,6 +896,9 @@
       if (isOurs(node) || node.id === HOST_ID) continue
       if (SKIP_TARGET_TAGS.has(node.nodeName)) continue
       if (node === document.documentElement) continue
+      // An Electron <webview> hosts its own injected marker; stop here so the
+      // host layer yields to the guest instead of boxing the whole pane.
+      if (String(node.nodeName || node.tagName || '').toUpperCase() === 'WEBVIEW') return null
       // The page background is not a target; a click there should do nothing.
       if (node === document.body) return null
       return promoteElement(node)

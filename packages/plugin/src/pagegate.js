@@ -30,6 +30,13 @@ export function createPageGate({ get, logger }) {
     if (typeof connection?.requestRejection === 'function') {
       return connection.requestRejection(request)
     }
+    if (typeof connection?.admit === 'function') {
+      const decision = connection.admit(request)
+      if (decision && typeof decision === 'object' && decision.rejection !== undefined) {
+        return decision.rejection === 401 ? 401 : 403
+      }
+      return undefined
+    }
     // No Connection service: a host that serves no authenticated GUI has no
     // page these routes belong to, so the header check the routes shipped with
     // stays the fence. Say so once instead of per request.

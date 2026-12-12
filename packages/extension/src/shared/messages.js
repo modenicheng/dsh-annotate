@@ -88,3 +88,31 @@ export const STORAGE_KEYS = {
   /** The host that answered last (origin + instanceId), for the 12 h fast path. */
   address: 'anno.address',
 }
+
+/** Embedded DSH Desktop <webview> / host bridge-only messages (not used by WebExtensions). */
+export const EMBEDDED_WEBVIEW_MESSAGES = {
+  /** Sync DSH host theme CSS custom properties into the embedded HUD. */
+  theme: 'anno.theme',
+  /** Exit annotation mode on a synced surface without re-broadcasting. */
+  deactivate: 'anno.deactivate',
+  /** Notify the DSH Desktop coordinator that a surface entered or left annotation mode. */
+  modeChanged: 'anno.mode.changed',
+  /** Configure embedded surface chrome (e.g. suppress duplicate HUD in guest, or aggregate counts on host). */
+  surface: 'anno.surface',
+  /** Sync hidden-layer state onto another surface without re-broadcasting. */
+  hidden: 'anno.hidden',
+  /** Notify the coordinator that the user toggled hidden-layer state. */
+  hiddenChanged: 'anno.hidden.changed',
+  /** Report a guest surface's record counts so the single host HUD shows the global total. */
+  countsChanged: 'anno.counts.changed',
+  /** Ask a guest surface to run a bulk clear triggered from the unified host HUD. */
+  clear: 'anno.clear',
+  /** Notify the coordinator that the unified host HUD triggered a bulk clear. */
+  clearRequest: 'anno.clear.request',
+  /** Notify the coordinator that this surface opened its composer so other surfaces close theirs. */
+  composerOpened: 'anno.composer.opened',
+  /** Ask another surface to close its open composer and locked outline. */
+  composerClose: 'anno.composer.close',
+  /** Ask a surface to pull fresh records for its current URL after a host nudge (D24). */
+  refresh: 'anno.refresh',
+}

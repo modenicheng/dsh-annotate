@@ -47,6 +47,26 @@ test('the gate consults the connection fence per request and relays its verdict'
   assert.equal(gate(request({})), 403)
 })
 
+test('the gate accepts connection.admit() when requestRejection is absent (DSH Desktop forwarded requests)', () => {
+  const gate = createPageGate({
+    get: (service) =>
+      service === 'connection'
+        ? {
+            admit(req) {
+              if (req.headers['sec-fetch-site'] === 'cross-site') return { rejection: 403 }
+              if (req.headers.cookie === 'dsh-desktop-session=secret') return { peer: { id: 'p-1' } }
+              return { rejection: 401 }
+            },
+          }
+        : undefined,
+  })
+
+  // DSH Desktop strips sec-fetch-site and forwards its private session cookie.
+  assert.equal(gate(request({ host: '127.0.0.1:5391', cookie: 'dsh-desktop-session=secret' })), undefined)
+  assert.equal(gate(request({ host: '127.0.0.1:5391' })), 401)
+  assert.equal(gate(request({ host: '127.0.0.1:5391', 'sec-fetch-site': 'cross-site' })), 403)
+})
+
 test('the fallback keeps the header check and says so once', () => {
   const lines = []
   const logger = { debug: (message) => lines.push(message) }
