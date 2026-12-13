@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1](https://github.com/modenicheng/dsh-annotate/compare/v1.1.0...v1.1.1) (2026-12-13)
+
+### Bug Fixes
+
+* **Annotation comments:** You can type, move the cursor, and use Backspace, Delete, Select All and Undo again in the browser extension and DSH Desktop. ([#60](https://github.com/modenicheng/dsh-annotate/pull/60))
+
 ## [1.1.0](https://github.com/modenicheng/dsh-annotate/compare/v1.0.0...v1.1.0) (2026-12-13)
 
 **DSH Desktop support.** The plugin can now annotate DSH Desktop's host window (`dsh-app://`) and the pages in its sidebar `<webview>` without the browser extension. `<webview>` submissions carry a cropped screenshot; host-window submissions carry DOM, text, and anchor context only, because DSH's preload exposes no host-window screenshot API. This needs a DSH Desktop build that serves `dsh-app://` and exposes `connection.authentication` (verified on 0.2.1-rc.2 / Electron 44). `PROTOCOL_VERSION` stays at 1; regular Firefox / Zen / Chromium extension flows and `dsh web` sessions are unchanged.
