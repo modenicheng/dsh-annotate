@@ -59,6 +59,7 @@ const contract = {
   TO_CONTENT: objectAfter(shared, 'export const TO_CONTENT', 'shared/messages.js'),
   TO_BACKGROUND_POPUP: objectAfter(shared, 'export const TO_BACKGROUND_POPUP', 'shared/messages.js'),
   STORAGE_KEYS: objectAfter(shared, 'export const STORAGE_KEYS', 'shared/messages.js'),
+  EMBEDDED_WEBVIEW_MESSAGES: objectAfter(shared, 'export const EMBEDDED_WEBVIEW_MESSAGES', 'shared/messages.js'),
 }
 
 test('background/core.js mirrors the shared message contract', () => {
@@ -73,6 +74,8 @@ test('content/main.js mirrors the shared message contract', () => {
   const mirror = objectAfter(content, 'const MSG =', 'content/main.js')
   assert.deepEqual(mirror.background, contract.TO_BACKGROUND, 'TO_BACKGROUND drifted')
   assert.deepEqual(mirror.content, contract.TO_CONTENT, 'TO_CONTENT drifted')
+  const embeddedMirror = objectAfter(content, 'const EMBEDDED_MSG =', 'content/main.js')
+  assert.deepEqual(embeddedMirror, contract.EMBEDDED_WEBVIEW_MESSAGES, 'EMBEDDED_WEBVIEW_MESSAGES drifted')
 })
 
 test('popup/popup.js mirrors the shared message contract', () => {

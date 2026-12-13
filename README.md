@@ -303,6 +303,13 @@ by design:
 - **The web UI routes sit behind DSH's own protections** (Host/Origin checks
   and the browser session the page already holds). The token is never in
   them: the web page is a different trust anchor from the extension.
+- **DSH Desktop `<webview>` isolation.** When running inside DSH Desktop
+  (`dsh-app:`), the plugin serves a pre-generated content bundle at
+  `/ext/anno/webview/bundle.js` and mediates RPCs at `/ext/anno/webview/rpc`.
+  Embedded `<webview>` guests are restricted to a minimal RPC allowlist,
+  bound fail-closed to their active document URL, and stripped of arbitrary
+  session routing; session management, directory browsing, and clear/delete
+  mutations stay on the privileged `host` path (see D27 in `docs/DECISIONS.md`).
 - **Protocol versions negotiate a window**, not one exact number: the host
   accepts `MIN_PROTOCOL ≤ version ≤ PROTOCOL_VERSION` (both are 1 today), so
   a wire change can ship without disconnecting every installed extension at
@@ -358,6 +365,7 @@ flowchart LR
     Health["/ext/anno/health\nprotocol window + counts\n+ wsUrl (scheme negotiation)"]
     Sessions["/ext/anno/sessions\nsession catalog (target picker)"]
     Dirs["/ext/anno/dirs\ndirectory browsing (workspace picker)"]
+    Webview["/ext/anno/webview/{bundle.js,rpc}\nDSH Desktop host & <webview> bridge"]
     Store["AnnotationStore\nappend-only event log"]
     Tools["annotate_* tools\nlist · get · resolve · delete · pick · clear"]
     Attach["Attachment service\ncropped screenshots"]

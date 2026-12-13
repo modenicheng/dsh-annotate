@@ -44,6 +44,31 @@ window.__ModuleLoader__.load({
     const QUEUE_ACK_PATH = '/ext/anno/queue/ack'
     const FOCUS_PATH = '/ext/anno/focus'
     const ITEM_PATH = '/ext/anno/item'
+    const WEBVIEW_BUNDLE_PATH = '/ext/anno/webview/bundle.js'
+    const WEBVIEW_RPC_PATH = '/ext/anno/webview/rpc'
+    const WEBVIEW_POLL_ACTIVE_MS = 120
+    const WEBVIEW_POLL_IDLE_MS = 400
+    const WEBVIEW_POLL_MAX_MS = 1000
+    const CAPTURE_TIMEOUT_MS = 2000
+    const GUEST_ALLOWED_RPC = new Set([
+      'anno.content.ready',
+      'anno.query',
+      'anno.status',
+      'anno.submit',
+      'anno.pick.result',
+    ])
+    const DSH_CHARCOAL_FALLBACK = Object.freeze({
+      '--text-dim': '#a1a1aa',
+      '--chrome': 'rgba(24, 24, 27, 0.96)',
+      '--chrome-solid': '#18181b',
+      '--panel': '#121214',
+      '--ink': '#e4e4e7',
+      '--ink-hi': '#fafafa',
+      '--ink-soft': '#d4d4d8',
+      '--ink-faint': '#a1a1aa',
+      '--ink-sep': '#52525b',
+      '--mute': '#71717a',
+    })
 
     /**
      * The reference chip's own declarations, copied from the product's
@@ -758,10 +783,922 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // ── embedded <webview> bridge (DSH Desktop sidebar browser) ──────────────
+
+    /** @type {Promise<string> | null} */
+    let cachedWebviewBundlePromise = null
+
+    function randomNonce() {
+      try {
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+          return globalThis.crypto.randomUUID().replace(/-/g, '')
+        }
+        if (typeof globalThis.crypto?.getRandomValues === 'function') {
+          const bytes = new Uint8Array(16)
+          globalThis.crypto.getRandomValues(bytes)
+          return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+        }
+      } catch {
+        // Fallback for stripped test sandboxes.
+      }
+      return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(
+        0,
+        32,
+      )
+    }
+
+    /**
+     * Build the per-surface guest bridge bootstrap wrapped around the static content
+     * bundle. Host handle lives under a random non-enumerable key guarded by `nonce`;
+     * `content/main.js` captures and deletes `__DSH_ANNO_BRIDGE__` on boot.
+     */
+    function createGuestBootstrapScript(nonce, hostKey, timeoutMs = 15_000) {
+      const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : 15_000
+      return `;(function installGuestBridge(global) {
+  const HOST_KEY = ${JSON.stringify(hostKey)}
+  const NONCE = ${JSON.stringify(nonce)}
+  if (Object.prototype.hasOwnProperty.call(global, HOST_KEY)) return
+  let nextId = 1
+  const outbox = []
+  const pending = new Map()
+  const listeners = new Set()
+
+  function send(message) {
+    const id = nextId++
+    return new Promise((resolve) => {
+      const timer = global.setTimeout(() => {
+        pending.delete(id)
+        resolve(undefined)
+      }, ${safeTimeout})
+      pending.set(id, { resolve, timer })
+      outbox.push({ id, message })
+    })
+  }
+  const onMessage = (fn) => { if (typeof fn === 'function') listeners.add(fn) }
+  const drain = (token) => (token === NONCE && outbox.length > 0 ? outbox.splice(0, outbox.length) : [])
+  function resolve(token, id, reply) {
+    if (token !== NONCE) return false
+    const entry = pending.get(id)
+    if (!entry) return false
+    pending.delete(id)
+    global.clearTimeout(entry.timer)
+    entry.resolve(reply)
+    return true
+  }
+  function receive(token, message) {
+    if (token !== NONCE) return undefined
+    const ns = global.__DSH_ANNO__
+    if (ns && typeof ns.receive === 'function') {
+      try { return ns.receive(message) } catch { return undefined }
+    }
+    for (const fn of listeners) {
+      try { fn(message) } catch {}
+    }
+    return undefined
+  }
+
+  const existing = Object.getOwnPropertyDescriptor(global, '__DSH_ANNO_BRIDGE__')
+  if (existing && (existing.configurable === false || typeof existing.get === 'function' || typeof existing.set === 'function')) {
+    throw new Error('Refusing to install desktop bridge over preexisting accessor or non-configurable property')
+  }
+  Object.defineProperty(global, HOST_KEY, {
+    value: Object.freeze({ drain, resolve, receive }),
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
+  Object.defineProperty(global, '__DSH_ANNO_BRIDGE__', {
+    value: Object.freeze({ surface: 'guest', send, onMessage }),
+    enumerable: false,
+    configurable: true,
+    writable: false,
+  })
+})(globalThis);\n`
+    }
+
+    /** Capture a cropped PNG screenshot of an embedded `<webview>` target via `webview.capturePage`. */
+    async function captureWebviewTargetImage(webview, cropRect) {
+      if (!webview || typeof webview.capturePage !== 'function') return null
+      const rect =
+        cropRect &&
+        typeof cropRect === 'object' &&
+        Number.isFinite(cropRect.w) &&
+        Number.isFinite(cropRect.h) &&
+        cropRect.w > 0 &&
+        cropRect.h > 0
+          ? {
+              x: Math.max(0, Math.round(Number(cropRect.x) || 0)),
+              y: Math.max(0, Math.round(Number(cropRect.y) || 0)),
+              width: Math.max(1, Math.round(cropRect.w)),
+              height: Math.max(1, Math.round(cropRect.h)),
+            }
+          : undefined
+      let timer = 0
+      try {
+        const image = await Promise.race([
+          Promise.resolve(rect ? webview.capturePage(rect) : webview.capturePage()),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('capture timeout')), CAPTURE_TIMEOUT_MS)
+          }),
+        ])
+        if (!image || (typeof image.isEmpty === 'function' && image.isEmpty())) return null
+        if (typeof image.toDataURL === 'function') {
+          const dataUrl = String(image.toDataURL() || '')
+          const b64 = dataUrl.startsWith('data:image/png;base64,') ? dataUrl.slice(22) : dataUrl.split(',')[1] || ''
+          if (b64 !== '') return { targetImageB64: b64, targetImageMime: 'image/png' }
+        }
+        if (typeof image.toPNG === 'function') {
+          const buf = image.toPNG()
+          if (buf && buf.length > 0) {
+            const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+            if (typeof globalThis.btoa === 'function') {
+              let binary = ''
+              for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
+              return { targetImageB64: globalThis.btoa(binary), targetImageMime: 'image/png' }
+            }
+            if (typeof Buffer !== 'undefined') {
+              return { targetImageB64: Buffer.from(bytes).toString('base64'), targetImageMime: 'image/png' }
+            }
+          }
+        }
+        return null
+      } catch {
+        return null
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+
+    function fetchWebviewBundle() {
+      if (cachedWebviewBundlePromise === null) {
+        cachedWebviewBundlePromise = fetch(`${window.location.origin}${WEBVIEW_BUNDLE_PATH}`, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+          .then(async (res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            return res.text()
+          })
+          .catch((error) => {
+            cachedWebviewBundlePromise = null
+            throw error
+          })
+      }
+      return cachedWebviewBundlePromise
+    }
+
+    async function sendWebviewRpc(message, meta = {}) {
+      try {
+        const payload = {
+          ...(message && typeof message === 'object' ? message : {}),
+          surface: meta.surface === 'host' ? 'host' : 'guest',
+          guestUrl: typeof meta.guestUrl === 'string' ? meta.guestUrl : '',
+        }
+        const response = await fetch(`${window.location.origin}${WEBVIEW_RPC_PATH}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        const data = await response.json().catch(() => null)
+        if (!response.ok)
+          return { ok: false, error: (data && (data.error || data.message)) || `HTTP ${response.status}` }
+        return data && typeof data === 'object' ? data : { ok: true }
+      } catch (error) {
+        return { ok: false, error: String(error?.message || error) }
+      }
+    }
+
+    /** Direct `--dsw-*` to HUD token mappings for `readHostThemeTokens`. */
+    const HOST_THEME_MAP = [
+      [['--dsw-alias-label-primary'], ['--ink', '--ink-hi']],
+      [['--dsw-alias-label-secondary'], ['--ink-soft', '--text-dim']],
+      [
+        ['--dsw-alias-label-tertiary', '--dsw-alias-label-caption'],
+        ['--ink-faint', '--mute'],
+      ],
+      [['--dsw-alias-label-primary-foreground'], ['--white']],
+      [
+        ['--dsw-alias-button-primary-fill', '--dsw-alias-state-business-primary', '--dsw-alias-brand-primary'],
+        ['--accent'],
+      ],
+      [['--dsw-alias-button-primary-hover'], ['--accent-hover']],
+      [['--dsw-alias-state-business-primary', '--dsw-alias-brand-primary'], ['--accent-line']],
+      [['--dsw-alias-state-error-primary'], ['--danger']],
+      [['--dsw-alias-state-warn-primary'], ['--warn']],
+      [['--dsw-elevation-panel'], ['--shadow-panel', '--shadow-card']],
+      [['--dsw-font-family'], ['--font-ui']],
+    ]
+
+    /** Read DSH's active `--dsw-*` theme tokens and map them to the HUD's Shadow DOM properties. */
+    function readHostThemeTokens() {
+      if (typeof window.getComputedStyle !== 'function' || !document.documentElement) {
+        return isDshDesktopHost() ? { ...DSH_CHARCOAL_FALLBACK } : {}
+      }
+      const style = window.getComputedStyle(document.documentElement)
+      const pick = (...names) => {
+        for (const name of names) {
+          const val = style.getPropertyValue(name)?.trim()
+          if (val) return val
+        }
+        return ''
+      }
+
+      const bgLayer1 = pick('--dsw-alias-bg-layer-1')
+      const bgModule = pick('--dsw-alias-bg-module-platform', '--dsw-specific-input-major', '--dsw-alias-bg-layer-2')
+      const inputMajor = pick('--dsw-specific-input-major')
+      const borderL2 = pick('--dsw-alias-border-l2')
+      const hoverBg = pick('--dsw-alias-interactive-bg-hover')
+
+      /** @type {Record<string, string>} */
+      const tokens = {}
+      for (const [sources, targets] of HOST_THEME_MAP) {
+        const val = pick(...sources)
+        if (val) for (const target of targets) tokens[target] = val
+      }
+      if (!bgLayer1 && !tokens['--ink'] && !tokens['--accent']) {
+        return isDshDesktopHost() ? { ...DSH_CHARCOAL_FALLBACK } : {}
+      }
+
+      const isDark = document.body ? document.body.hasAttribute('data-ds-dark-theme') : true
+      const shade = (darkA, lightA) => (isDark ? `rgba(255, 255, 255, ${darkA})` : `rgba(0, 0, 0, ${lightA})`)
+
+      if (bgLayer1) {
+        tokens['--chrome-solid'] = bgLayer1
+        tokens['--chrome'] = `color-mix(in srgb, ${bgLayer1} 96%, transparent)`
+      }
+      if (bgModule || bgLayer1) tokens['--panel'] = bgModule || bgLayer1
+      tokens['--field'] = inputMajor || shade(0.05, 0.04)
+      tokens['--fill'] = hoverBg || shade(0.06, 0.05)
+      tokens['--fill-quiet'] = shade(0.04, 0.03)
+      tokens['--wash'] = hoverBg || shade(0.1, 0.08)
+      tokens['--wash-strong'] = shade(0.12, 0.12)
+
+      if (borderL2) {
+        tokens['--line-faint'] = tokens['--line-soft'] = tokens['--line'] = tokens['--line-strong'] = borderL2
+      } else if (!isDark) {
+        tokens['--line-faint'] = 'rgba(0, 0, 0, 0.08)'
+        tokens['--line-soft'] = 'rgba(0, 0, 0, 0.12)'
+        tokens['--line'] = 'rgba(0, 0, 0, 0.14)'
+        tokens['--line-strong'] = 'rgba(0, 0, 0, 0.18)'
+      }
+      return tokens
+    }
+
+    /** True only inside DSH Desktop's `dsh-app://` renderer. */
+    function isDshDesktopHost() {
+      try {
+        return String(window.location?.protocol || '') === 'dsh-app:'
+      } catch {
+        return false
+      }
+    }
+
+    function isWebviewElement(node) {
+      return Boolean(
+        node &&
+          typeof node === 'object' &&
+          node.nodeType === 1 &&
+          String(node.tagName || '').toUpperCase() === 'WEBVIEW',
+      )
+    }
+
+    /** Compute HUD vertical offset below Electron's draggable titlebar on DSH Desktop host. */
+    function readHostHudOffsetTokens() {
+      let hudTop = 44
+      try {
+        if (typeof document.elementsFromPoint === 'function' && typeof window.getComputedStyle === 'function') {
+          const midX = Math.max(120, Math.floor((Number(window.innerWidth) || 800) / 2))
+          for (const el of document.elementsFromPoint(midX, 8) || []) {
+            if (!el || el.nodeType !== 1) continue
+            const cs = window.getComputedStyle(el)
+            const region = cs.getPropertyValue('-webkit-app-region') || cs.getPropertyValue('app-region') || ''
+            if (String(region).trim() === 'drag') {
+              const rect = el.getBoundingClientRect?.()
+              if (rect && rect.bottom >= 24 && rect.bottom <= 72) hudTop = Math.round(rect.bottom) + 8
+              break
+            }
+          }
+        }
+      } catch {
+        // Fall back to default Electron titlebar clearance.
+      }
+      return { '--hud-top': `${hudTop}px`, '--pick-top': `${hudTop + 46}px` }
+    }
+
+    function normalizeRecordsSummary(list) {
+      if (!Array.isArray(list)) return []
+      return list
+        .filter((item) => item && typeof item.id === 'string' && item.id !== '')
+        .map((item) => ({ id: item.id, createdAt: String(item.createdAt || '') }))
+    }
+
+    function addListener(target, event, fn) {
+      if (!target || typeof target.addEventListener !== 'function') return () => {}
+      target.addEventListener(event, fn)
+      return () => target.removeEventListener?.(event, fn)
+    }
+
+    /**
+     * Pure multi-surface coordinator unifying the DSH Desktop host window and
+     * all embedded `<webview>` guests behind `{ id, isHost, receive(message), dispose?() }`.
+     */
+    function createSurfaceCoordinator({ sendRpc, readThemeTokens = () => ({}), readHostHudOffset = () => ({}) }) {
+      const surfaces = new Map()
+      const recordsBySurface = new Map()
+      const answeredPicks = new Map()
+      let active = false
+      let hidden = false
+      let lastIndexJson = ''
+      let lastThemeJson = ''
+      /** @type {Record<string, number>} */
+      let indexMap = {}
+
+      const hasHostSurface = () => [...surfaces.values()].some((s) => s.isHost)
+
+      function deliver(surface, message) {
+        try {
+          return Promise.resolve(surface.receive(message)).catch(() => undefined)
+        } catch {
+          return Promise.resolve(undefined)
+        }
+      }
+
+      function broadcast(message, exceptId) {
+        for (const [id, surface] of [...surfaces.entries()]) {
+          if (id !== exceptId) void deliver(surface, message)
+        }
+      }
+
+      function syncCountsAndNumbers(forceBroadcast = false) {
+        let extraTotal = 0
+        let extraResolved = 0
+        const merged = new Map()
+        for (const [id, entry] of recordsBySurface.entries()) {
+          if (!surfaces.get(id)?.isHost) {
+            extraTotal += entry.total
+            extraResolved += entry.resolved
+          }
+          for (const rec of entry.records) {
+            if (!merged.has(rec.id)) merged.set(rec.id, rec)
+          }
+        }
+        const ordered = [...merged.values()].sort((left, right) => {
+          const a = Date.parse(left.createdAt) || 0
+          const b = Date.parse(right.createdAt) || 0
+          return a !== b ? a - b : left.id < right.id ? -1 : 1
+        })
+        /** @type {Record<string, number>} */
+        const nextMap = {}
+        ordered.forEach((rec, idx) => {
+          nextMap[rec.id] = idx + 1
+        })
+        indexMap = nextMap
+        const serialized = JSON.stringify(indexMap)
+        const changed = forceBroadcast || serialized !== lastIndexJson
+        lastIndexJson = serialized
+
+        for (const surface of [...surfaces.values()]) {
+          if (surface.isHost) {
+            void deliver(surface, {
+              type: 'anno.surface',
+              extraCounts: { total: extraTotal, resolved: extraResolved },
+              indexMap,
+            })
+          } else if (changed) {
+            void deliver(surface, { type: 'anno.surface', indexMap })
+          }
+        }
+      }
+
+      function pushThemeToSurface(surface, baseTokens) {
+        const tokens = surface.isHost ? Object.assign({}, baseTokens, readHostHudOffset()) : baseTokens
+        if (Object.keys(tokens).length > 0) void deliver(surface, { type: 'anno.theme', tokens })
+      }
+
+      function syncSurfaceState(surface) {
+        pushThemeToSurface(surface, readThemeTokens())
+        if (surface.isHost) {
+          for (const other of [...surfaces.values()]) {
+            if (!other.isHost) void deliver(other, { type: 'anno.surface', suppressHud: true, indexMap })
+          }
+          syncCountsAndNumbers(true)
+        } else if (hasHostSurface()) {
+          void deliver(surface, { type: 'anno.surface', suppressHud: true, indexMap })
+        }
+        if (hidden) void deliver(surface, { type: 'anno.hidden', hidden: true })
+        if (active) void deliver(surface, { type: 'anno.activate', mode: 'enter', source: 'sync' })
+      }
+
+      function registerSurface(surface) {
+        surfaces.set(surface.id, surface)
+        syncSurfaceState(surface)
+      }
+
+      function unregisterSurface(surfaceId) {
+        surfaces.delete(surfaceId)
+        if (recordsBySurface.delete(surfaceId)) syncCountsAndNumbers()
+      }
+
+      function handleOutbound(surfaceId, message, meta = {}) {
+        const type = message && typeof message === 'object' ? message.type : ''
+        const isHost = surfaces.get(surfaceId)?.isHost === true
+        const rpcMeta = { surface: isHost ? 'host' : 'guest', guestUrl: meta.guestUrl }
+        switch (type) {
+          case 'anno.mode.changed':
+            active = message.active === true
+            broadcast(
+              active
+                ? { type: 'anno.activate', mode: 'enter', source: 'sync' }
+                : { type: 'anno.deactivate', source: 'sync' },
+              surfaceId,
+            )
+            return Promise.resolve({ ok: true })
+          case 'anno.hidden.changed':
+            hidden = message.hidden === true
+            broadcast({ type: 'anno.hidden', hidden }, surfaceId)
+            return Promise.resolve({ ok: true })
+          case 'anno.clear.request': {
+            if (!isHost) return Promise.resolve({ ok: false, error: 'Forbidden for guest surface' })
+            const kind = message.kind === 'resolved' ? 'resolved' : 'all'
+            const guests = [...surfaces.values()].filter((s) => s.id !== surfaceId && !s.isHost)
+            const urls = guests
+              .map((s) => (typeof s.getUrl === 'function' ? String(s.getUrl() || '') : ''))
+              .filter(Boolean)
+            if (urls.length === 0) return Promise.resolve({ ok: true, deleted: 0, failed: 0 })
+            return Promise.resolve(sendRpc({ type: 'anno.clear', kind, urls }, { surface: 'host' })).then((reply) => {
+              for (const guest of guests) void deliver(guest, { type: 'anno.refresh' })
+              return reply
+            })
+          }
+          case 'anno.counts.changed':
+            recordsBySurface.set(surfaceId, {
+              total: Math.max(0, Number(message.total) || 0),
+              resolved: Math.max(0, Number(message.resolved) || 0),
+              records: normalizeRecordsSummary(message.records),
+            })
+            syncCountsAndNumbers()
+            return Promise.resolve({ ok: true })
+          case 'anno.composer.opened':
+            broadcast({ type: 'anno.composer.close' }, surfaceId)
+            return Promise.resolve({ ok: true })
+          case 'anno.content.ready':
+            if (recordsBySurface.delete(surfaceId)) syncCountsAndNumbers()
+            return sendRpc(message, rpcMeta)
+          case 'anno.pick.result': {
+            const pickId = typeof message.pickId === 'string' ? message.pickId : ''
+            if (pickId !== '') {
+              answeredPicks.set(pickId, surfaceId)
+              if (answeredPicks.size > 32) answeredPicks.delete(answeredPicks.keys().next().value)
+            }
+            return sendRpc(message, rpcMeta)
+          }
+          default: {
+            if (!isHost && type === 'anno.mutate' && message.action === 'delete') {
+              const targetUrl = typeof meta.guestUrl === 'string' ? meta.guestUrl : ''
+              if (targetUrl === '') return Promise.resolve({ ok: false, error: 'Missing guest document URL' })
+              return sendRpc(
+                { type: 'anno.mutate', id: message.id, action: 'delete', expectedUrl: targetUrl },
+                { surface: 'host' },
+              )
+            }
+            if (!isHost && !GUEST_ALLOWED_RPC.has(type)) {
+              return Promise.resolve({ ok: false, error: `Forbidden for guest surface: ${String(type)}` })
+            }
+            return sendRpc(message, rpcMeta)
+          }
+        }
+      }
+
+      /** Forward D24 host SSE nudges by pulling authoritative state over same-origin HTTP. */
+      function forwardHostEvent(event) {
+        if (!event || typeof event !== 'object') return
+        if (event.t === 'anno.nudge') {
+          broadcast({ type: 'anno.refresh' })
+          return
+        }
+        if (event.t !== 'pick.nudge') return
+        if (event.cancelled === true) {
+          const pickId = typeof event.pickId === 'string' ? event.pickId : ''
+          const answeredBy = pickId !== '' ? answeredPicks.get(pickId) : undefined
+          if (pickId !== '') answeredPicks.delete(pickId)
+          broadcast(
+            {
+              type: 'anno.pick.cancel',
+              pickId: event.pickId,
+              reason: answeredBy !== undefined ? 'answered' : 'cancelled',
+            },
+            answeredBy,
+          )
+          return
+        }
+        void Promise.resolve(sendRpc({ type: 'anno.picks' }, { surface: 'host' }))
+          .then((reply) => {
+            const picks = Array.isArray(reply?.picks) ? reply.picks : []
+            const match = event.pickId ? picks.find((p) => p && p.pickId === event.pickId) : picks[0]
+            if (match) {
+              broadcast({
+                type: 'anno.pick.request',
+                pickId: match.pickId,
+                prompt: match.prompt,
+                mode: match.mode,
+                timeoutMs: match.timeoutMs,
+              })
+            }
+          })
+          .catch(() => {})
+      }
+
+      function syncTheme() {
+        const tokens = readThemeTokens()
+        if (Object.keys(tokens).length === 0) return
+        const serialized = JSON.stringify(tokens)
+        if (serialized === lastThemeJson) return
+        lastThemeJson = serialized
+        for (const surface of [...surfaces.values()]) pushThemeToSurface(surface, tokens)
+      }
+
+      function dispose() {
+        for (const surface of [...surfaces.values()]) {
+          if (surface.isHost) void deliver(surface, { type: 'anno.deactivate', source: 'sync' })
+          surface.dispose?.()
+        }
+        surfaces.clear()
+        recordsBySurface.clear()
+      }
+
+      return {
+        registerSurface,
+        unregisterSurface,
+        syncSurfaceState,
+        handleOutbound,
+        forwardHostEvent,
+        syncTheme,
+        dispose,
+        getState: () => ({ active, hidden, indexMap: { ...indexMap }, surfaceCount: surfaces.size }),
+      }
+    }
+
+    /** Mount DSH Desktop's unified host + `<webview>` annotation layer. */
+    function mountDesktopAnnotation() {
+      if (!isDshDesktopHost()) return () => {}
+
+      const coordinator = createSurfaceCoordinator({
+        sendRpc: sendWebviewRpc,
+        readThemeTokens: readHostThemeTokens,
+        readHostHudOffset: readHostHudOffsetTokens,
+      })
+      const webviewDisposers = new Map()
+      let disposed = false
+      /** @type {HTMLScriptElement | null} */
+      let selfBundleScript = null
+
+      function mountHostSurface() {
+        const hostSurface = {
+          id: 'host',
+          isHost: true,
+          receive: (message) => window.__DSH_ANNO_HOST__?.receive?.(message),
+        }
+        if (window.__DSH_ANNO__?.booted) {
+          if (window.__DSH_ANNO_HOST__ && typeof window.__DSH_ANNO_HOST__.receive === 'function' && !disposed) {
+            window.__DSH_ANNO_HOST__.send = (message) => coordinator.handleOutbound('host', message)
+            coordinator.registerSurface(hostSurface)
+            trace('host-self-injected')
+          }
+          return
+        }
+        if (!document.head || typeof document.createElement !== 'function') return
+
+        const hostListeners = new Set()
+        window.__DSH_ANNO_HOST__ = {
+          send: (message) => coordinator.handleOutbound('host', message),
+          receive(message) {
+            const ns = window.__DSH_ANNO__
+            if (ns && typeof ns.receive === 'function') {
+              try {
+                return ns.receive(message)
+              } catch {
+                return undefined
+              }
+            }
+            for (const fn of hostListeners) {
+              try {
+                fn(message)
+              } catch {}
+            }
+            return undefined
+          },
+        }
+        window.__DSH_ANNO_BRIDGE__ = {
+          surface: 'host',
+          send: (message) => window.__DSH_ANNO_HOST__?.send?.(message),
+          onMessage: (fn) => {
+            if (typeof fn === 'function') hostListeners.add(fn)
+          },
+        }
+        // Register before appending the bundle so synchronous `anno.content.ready`
+        // during script evaluation is already classified as the trusted `host` surface.
+        coordinator.registerSurface(hostSurface)
+        if (document.head.querySelector?.('script[data-dsh-anno="self-bundle"]')) {
+          trace('host-self-injected')
+          return
+        }
+        const script = document.createElement('script')
+        script.dataset.dshAnno = 'self-bundle'
+        script.src = `${window.location.origin}${WEBVIEW_BUNDLE_PATH}`
+        script.onload = () => {
+          if (disposed) return
+          coordinator.syncSurfaceState(hostSurface)
+          trace('host-self-injected')
+        }
+        script.onerror = () => {
+          coordinator.unregisterSurface('host')
+          script.remove?.()
+          if (selfBundleScript === script) selfBundleScript = null
+          try {
+            delete window.__DSH_ANNO_BRIDGE__
+          } catch {}
+          console.warn('dsh-marker: failed to load host annotation bundle from', WEBVIEW_BUNDLE_PATH)
+          trace('host-self-failed')
+        }
+        selfBundleScript = script
+        document.head.appendChild(script)
+      }
+
+      function attachWebview(webview) {
+        if (disposed || !isWebviewElement(webview) || webviewDisposers.has(webview)) return
+        if (typeof webview.executeJavaScript !== 'function') return
+
+        const nonce = randomNonce()
+        const hostKey = `__dsh_anno_h_${randomNonce()}`
+        const callGuest = (method, ...args) =>
+          webview.executeJavaScript(
+            `globalThis[${JSON.stringify(hostKey)}]?.${method}(${[nonce, ...args].map((v) => JSON.stringify(v)).join(',')})`,
+          )
+
+        let localDisposed = false
+        let draining = false
+        let pollTimer = 0
+        let idleTicks = 0
+
+        const nextPollDelay = () =>
+          coordinator.getState().active || idleTicks === 0
+            ? WEBVIEW_POLL_ACTIVE_MS
+            : idleTicks < 4
+              ? WEBVIEW_POLL_IDLE_MS
+              : WEBVIEW_POLL_MAX_MS
+
+        function schedulePoll() {
+          if (disposed || localDisposed || pollTimer || (typeof document !== 'undefined' && document.hidden === true))
+            return
+          pollTimer = setTimeout(() => {
+            pollTimer = 0
+            void drainOnce().finally(() => schedulePoll())
+          }, nextPollDelay())
+        }
+
+        function wakePoll() {
+          idleTicks = 0
+          if (pollTimer) {
+            clearTimeout(pollTimer)
+            pollTimer = 0
+          }
+          schedulePoll()
+        }
+
+        async function captureGuestScreenshot(outbound) {
+          let hidLayer = false
+          let hideTimer = 0
+          try {
+            await Promise.race([
+              Promise.resolve()
+                .then(() => callGuest('receive', { type: 'anno.capture.hide' }))
+                .catch(() => {}),
+              new Promise((resolve) => {
+                hideTimer = setTimeout(resolve, 500)
+              }),
+            ])
+            hidLayer = true
+            return await captureWebviewTargetImage(webview, outbound.cropRect)
+          } catch {
+            return null
+          } finally {
+            if (hideTimer) clearTimeout(hideTimer)
+            if (hidLayer) {
+              await Promise.resolve()
+                .then(() => callGuest('receive', { type: 'anno.capture.restore' }))
+                .catch(() => {})
+            }
+          }
+        }
+
+        async function drainOnce() {
+          if (disposed || localDisposed || draining || (typeof document !== 'undefined' && document.hidden === true))
+            return
+          draining = true
+          try {
+            const items = await callGuest('drain')
+            if (!Array.isArray(items) || items.length === 0) {
+              idleTicks = Math.min(idleTicks + 1, 10)
+              return
+            }
+            idleTicks = 0
+            const guestUrl = typeof webview.getURL === 'function' ? String(webview.getURL() || '') : ''
+            for (const item of items) {
+              if (disposed || localDisposed) return
+              if (!item || typeof item !== 'object') continue
+              let outbound = item.message
+              if (
+                outbound &&
+                typeof outbound === 'object' &&
+                (outbound.type === 'anno.submit' || (outbound.type === 'anno.pick.result' && outbound.ok === true))
+              ) {
+                const shot = await captureGuestScreenshot(outbound)
+                if (shot) outbound = { ...outbound, ...shot }
+              }
+              const reply = await coordinator.handleOutbound(webview, outbound, { guestUrl })
+              if (disposed || localDisposed) return
+              await callGuest('resolve', item.id, reply ?? null)
+            }
+          } catch {
+            idleTicks = Math.min(idleTicks + 2, 10)
+          } finally {
+            draining = false
+          }
+        }
+
+        async function receive(message) {
+          if (disposed || localDisposed) return
+          try {
+            await callGuest('receive', message)
+            idleTicks = 0
+            await drainOnce()
+            wakePoll()
+          } catch {
+            // Guest may be mid-navigation.
+          }
+        }
+
+        const surface = {
+          id: webview,
+          isHost: false,
+          getUrl: () => (typeof webview.getURL === 'function' ? String(webview.getURL() || '') : ''),
+          receive,
+          dispose: disposeOne,
+        }
+
+        async function inject() {
+          if (disposed || localDisposed) return
+          let bundle
+          try {
+            bundle = await fetchWebviewBundle()
+          } catch (error) {
+            console.warn('dsh-marker: failed to fetch webview bundle:', error)
+            trace('webview-bundle-failed')
+            return
+          }
+          if (disposed || localDisposed) return
+          try {
+            await webview.executeJavaScript(`${createGuestBootstrapScript(nonce, hostKey)}${bundle}`)
+            coordinator.syncSurfaceState(surface)
+            idleTicks = 0
+            await drainOnce()
+            wakePoll()
+            trace('webview-injected')
+          } catch {
+            // Guest not ready yet; dom-ready / did-finish-load will retry.
+          }
+        }
+
+        const unsubs = [
+          addListener(webview, 'dom-ready', () => void inject()),
+          addListener(webview, 'did-finish-load', () => void inject()),
+          addListener(webview, 'destroyed', () => disposeOne()),
+          addListener(typeof document !== 'undefined' ? document : null, 'visibilitychange', () => {
+            if (document.hidden !== true) wakePoll()
+          }),
+        ]
+
+        function disposeOne() {
+          if (localDisposed) return
+          localDisposed = true
+          webviewDisposers.delete(webview)
+          coordinator.unregisterSurface(webview)
+          if (pollTimer) {
+            clearTimeout(pollTimer)
+            pollTimer = 0
+          }
+          for (const unsub of unsubs) unsub()
+        }
+
+        schedulePoll()
+        webviewDisposers.set(webview, disposeOne)
+        coordinator.registerSurface(surface)
+        void inject()
+      }
+
+      function scanRoot(root) {
+        if (!root) return
+        if (isWebviewElement(root)) attachWebview(root)
+        if (typeof root.querySelectorAll === 'function') {
+          for (const node of root.querySelectorAll('webview')) attachWebview(node)
+        }
+      }
+
+      mountHostSurface()
+      scanRoot(document)
+
+      /** @type {MutationObserver | null} */
+      let domObserver = null
+      if (typeof window.MutationObserver === 'function' && document.documentElement) {
+        domObserver = new window.MutationObserver((mutations) => {
+          let sawRemovals = false
+          for (const m of mutations) {
+            for (const added of m.addedNodes || []) scanRoot(added)
+            if (m.removedNodes?.length > 0) sawRemovals = true
+          }
+          if (sawRemovals) {
+            for (const [wv, disposeOne] of [...webviewDisposers.entries()]) {
+              if (wv.isConnected === false) disposeOne()
+            }
+          }
+        })
+        domObserver.observe(document.documentElement, { childList: true, subtree: true })
+      }
+
+      const presenceClientId = randomNonce()
+      const sendPresence = (isActive) => {
+        void sendWebviewRpc(
+          { type: 'anno.desktop.presence', clientId: presenceClientId, active: isActive },
+          { surface: 'host' },
+        ).catch(() => {})
+      }
+      const stopEvents = listenForEvents((event) => {
+        if (event?.t === 'open' && !disposed) sendPresence(true)
+        coordinator.forwardHostEvent(event)
+      })
+      const onPresenceWake = () => {
+        if (!disposed && document.hidden !== true) sendPresence(true)
+      }
+      const unsubPresence = [
+        addListener(typeof document !== 'undefined' ? document : null, 'visibilitychange', onPresenceWake),
+        addListener(typeof window !== 'undefined' ? window : null, 'focus', onPresenceWake),
+      ]
+      sendPresence(true)
+      const presenceTimer = setInterval(() => {
+        if (!disposed) sendPresence(true)
+      }, 20_000)
+
+      let themeSyncTimer = 0
+      const scheduleThemeSync = () => {
+        if (disposed || themeSyncTimer) return
+        themeSyncTimer = setTimeout(() => {
+          themeSyncTimer = 0
+          if (!disposed) coordinator.syncTheme()
+        }, 50)
+      }
+      /** @type {MutationObserver | null} */
+      let themeObserver = null
+      if (typeof window.MutationObserver === 'function' && document.documentElement) {
+        themeObserver = new window.MutationObserver(scheduleThemeSync)
+        const attrOpts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-ds-dark-theme'] }
+        themeObserver.observe(document.documentElement, attrOpts)
+        if (document.body) themeObserver.observe(document.body, attrOpts)
+        if (document.head) themeObserver.observe(document.head, { childList: true, subtree: true })
+      }
+
+      return () => {
+        disposed = true
+        clearInterval(presenceTimer)
+        for (const unsub of unsubPresence) unsub()
+        sendPresence(false)
+        selfBundleScript?.remove?.()
+        selfBundleScript = null
+        if (themeSyncTimer) clearTimeout(themeSyncTimer)
+        themeObserver?.disconnect()
+        domObserver?.disconnect()
+        stopEvents()
+        coordinator.dispose()
+      }
+    }
+
     return {
       inject: ['slots', 'uiConversation'],
       /** The draft composition this plugin owns; exported for its unit test. */
       composeDraft,
+      /** Host `--dsw-*` theme reader; exported for its unit test. */
+      readHostThemeTokens,
+      /** DSH Desktop renderer detector; exported for its unit test. */
+      isDshDesktopHost,
+      /** Pure multi-surface desktop coordinator; exported for its unit test. */
+      createSurfaceCoordinator,
+      /** Per-surface nonce guest bootstrap builder; exported for its unit test. */
+      createGuestBootstrapScript,
+      /** Electron `<webview>` screenshot capture helper; exported for its unit test. */
+      captureWebviewTargetImage,
+      /** Host/guest RPC sender; exported for its unit test. */
+      sendWebviewRpc,
       apply(ctx) {
         window.__DSH_ANNO_CONTEXT__ = ctx
         mark('data-dsh-anno-hovercard', HoverCard === undefined ? 'unavailable' : 'primitives')
@@ -788,6 +1725,8 @@ window.__ModuleLoader__.load({
         // "A session was created for something you marked" — switch to it when
         // the build allows, so the chip is in the composer the user lands on.
         ctx.effect(() => followCreatedSessions(), 'dsh-marker: created-session follow')
+        // Discover and bridge embedded <webview> panels in DSH Desktop.
+        ctx.effect(() => mountDesktopAnnotation(), 'dsh-marker: desktop annotation')
         ctx.slots.inject('conversation.user.text.node', function* () {
           yield ctx.slots.register({ name: 'conversation.user.text.node', key: 'anno', priority: 100 }, AnnoReference)
         })

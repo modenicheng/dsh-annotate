@@ -54,6 +54,21 @@
     prefs: 'anno.prefs',
   }
 
+  /** Embedded DSH Desktop <webview> / host-only messages (mirrors EMBEDDED_WEBVIEW_MESSAGES). */
+  const EMBEDDED_MSG = {
+    theme: 'anno.theme',
+    deactivate: 'anno.deactivate',
+    modeChanged: 'anno.mode.changed',
+    surface: 'anno.surface',
+    hidden: 'anno.hidden',
+    hiddenChanged: 'anno.hidden.changed',
+    countsChanged: 'anno.counts.changed',
+    clearRequest: 'anno.clear.request',
+    composerOpened: 'anno.composer.opened',
+    composerClose: 'anno.composer.close',
+    refresh: 'anno.refresh',
+  }
+
   const api = global.browser || global.chrome || null
   /**
    * The engine seam (`src/shared/platform.js`, listed first in the
@@ -105,6 +120,16 @@
     selectionGesture: false,
     /** Leave annotation mode after a successful send (pref, default off). */
     exitAfterSend: false,
+    /** Host-synced CSS custom properties for embedded `<webview>` theming. */
+    themeTokens: null,
+    /** When true, the host window owns the single global HUD bar so this guest hides its own HUD pill. */
+    suppressHud: false,
+    /** Record counts aggregated from embedded `<webview>` guests for the unified host HUD. */
+    extraCounts: { total: 0, resolved: 0 },
+    /** Optional global 1-based badge numbering map (`id -> index`) synced across DSH Desktop surfaces. */
+    indexMap: null,
+    /** Signature of `(id, createdAt)` tuples last reported to the desktop coordinator. */
+    recordsSyncSignature: '0:0:',
     /** Leave annotation mode on a page right-click (pref, default on). */
     exitOnRightClick: true,
     consoleErrors: [],
@@ -144,8 +169,37 @@
 
   // ── messaging ──────────────────────────────────────────────────────────────
 
-  function runtimeAvailable() {
-    return !!(api && api.runtime && typeof api.runtime.sendMessage === 'function')
+  /**
+   * Optional host-injected transport captured once at boot and removed from
+   * `globalThis` immediately so arbitrary page scripts inside an embedded
+   * `<webview>` cannot discover or call `window.__DSH_ANNO_BRIDGE__`.
+   */
+  const capturedBridge = (() => {
+    const bridge = global.__DSH_ANNO_BRIDGE__
+    if (!bridge || typeof bridge !== 'object') return null
+    try {
+      delete global.__DSH_ANNO_BRIDGE__
+    } catch {
+      // Non-configurable property in a test harness; keep the captured reference.
+    }
+    return bridge
+  })()
+
+  function hostBridge() {
+    if (capturedBridge !== null) return capturedBridge
+    const bridge = global.__DSH_ANNO_BRIDGE__
+    return bridge && typeof bridge === 'object' ? bridge : null
+  }
+
+  /**
+   * True when running under the DSH Desktop host/<webview> bridge.
+   * Prefers the captured desktop bridge over `global.chrome` so a malicious
+   * guest page cannot spoof `window.chrome.runtime.sendMessage` to bypass the
+   * desktop transport; in real WebExtension isolated worlds `hostBridge()` is
+   * always `null`.
+   */
+  function hasDesktopBridge() {
+    return hostBridge() !== null
   }
 
   /**
@@ -154,15 +208,25 @@
    * into the page.
    */
   function send(type, fields) {
-    if (!runtimeAvailable()) return Promise.resolve(undefined)
     const message = Object.assign({ type }, fields || {})
-    try {
-      const result = api.runtime.sendMessage(message)
-      if (result && typeof result.then === 'function') return result.catch(() => undefined)
-      return Promise.resolve(result)
-    } catch {
-      return Promise.resolve(undefined)
+    const bridge = hostBridge()
+    if (bridge && typeof bridge.send === 'function') {
+      try {
+        return Promise.resolve(bridge.send(message)).catch(() => undefined)
+      } catch {
+        return Promise.resolve(undefined)
+      }
     }
+    if (api && api.runtime && typeof api.runtime.sendMessage === 'function') {
+      try {
+        const result = api.runtime.sendMessage(message)
+        if (result && typeof result.then === 'function') return result.catch(() => undefined)
+        return Promise.resolve(result)
+      } catch {
+        return Promise.resolve(undefined)
+      }
+    }
+    return Promise.resolve(undefined)
   }
 
   function normalizeReply(reply) {
@@ -312,13 +376,42 @@
    * refresh runs on a 250 ms re-anchor tick, so the counts are compared before
    * anything touches the DOM.
    */
+  function effectiveCounts() {
+    return {
+      total: state.counts.total + state.extraCounts.total,
+      resolved: state.counts.resolved + state.extraCounts.resolved,
+    }
+  }
+
+  function surfaceRecordsSummary() {
+    return orderedRecords().map((record) => ({
+      id: record.id,
+      createdAt: String(record.createdAt || ''),
+    }))
+  }
+
+  function emitSurfaceCounts(force) {
+    if (!hasDesktopBridge()) return
+    const summary = surfaceRecordsSummary()
+    const syncSig = `${state.counts.total}:${state.counts.resolved}:${summary.map((r) => `${r.id}@${r.createdAt}`).join(',')}`
+    if (!force && syncSig === state.recordsSyncSignature) return
+    state.recordsSyncSignature = syncSig
+    void send(EMBEDDED_MSG.countsChanged, {
+      total: state.counts.total,
+      resolved: state.counts.resolved,
+      records: summary,
+    })
+  }
+
   function updateCounts() {
     const counts = recordCounts()
     const signature = `${counts.total}:${counts.resolved}`
-    if (signature === state.countsSignature) return
-    state.countsSignature = signature
-    state.counts = counts
-    syncHud()
+    if (signature !== state.countsSignature) {
+      state.countsSignature = signature
+      state.counts = counts
+      syncHud()
+    }
+    emitSurfaceCounts(false)
   }
 
   function withObserverPaused(fn) {
@@ -411,9 +504,10 @@
       const record = ordered[index]
       const placement = state.placements.get(record.id)
       if (!placement) continue
+      const mapped = state.indexMap && Number.isFinite(state.indexMap[record.id]) ? state.indexMap[record.id] : 0
       items.push({
         id: record.id,
-        index: index + 1,
+        index: mapped > 0 ? mapped : index + 1,
         pageRect: placement.pageRect,
         state: record.state || 'open',
         comment: record.comment || '',
@@ -670,19 +764,44 @@
     const target = kind === 'resolved' ? 'resolved' : 'all'
     const records =
       target === 'resolved' ? orderedRecords().filter((record) => record.state === 'resolved') : orderedRecords()
-    if (records.length === 0) {
+    const extraCount = target === 'resolved' ? state.extraCounts.resolved : state.extraCounts.total
+    const shouldForward = hasDesktopBridge() && !state.suppressHud && extraCount > 0
+    if (records.length === 0 && !shouldForward) {
       ui.toast(target === 'resolved' ? t('clearNothingResolved') : t('clearNothing'))
       return
     }
     state.clearing = true
     ui.setClearBusy(true, target)
-    ui.setClearProgress(0, records.length)
-    void deleteMany(records.map((record) => record.id)).then((result) => {
+    if (records.length > 0) ui.setClearProgress(0, records.length)
+    const localPromise =
+      records.length > 0
+        ? deleteMany(records.map((record) => record.id))
+        : Promise.resolve({ total: 0, failed: 0, error: '' })
+    const remotePromise = shouldForward
+      ? send(EMBEDDED_MSG.clearRequest, { kind: target }).then(normalizeReply)
+      : Promise.resolve(null)
+    void Promise.all([localPromise, remotePromise]).then(([local, remote]) => {
       state.clearing = false
       ui.setClearBusy(false)
-      if (result.failed === 0) ui.toast(fill(t('clearedCount'), { n: result.total }), 'ok')
-      else if (result.failed === result.total) ui.toast(result.error || t('deleteFailed'), 'error')
-      else ui.toast(fill(t('clearedPartial'), { n: result.total - result.failed, failed: result.failed }), 'error')
+      let remoteDeleted = 0
+      let remoteFailed = 0
+      let remoteError = ''
+      if (remote !== null) {
+        if (remote.ok === false) {
+          remoteFailed = Math.max(1, extraCount)
+          remoteError = replyError(remote)
+        } else {
+          remoteDeleted = Math.max(0, Number(remote.deleted) || 0)
+          remoteFailed = Math.max(0, Number(remote.failed) || 0)
+        }
+      }
+      const total = local.total + remoteDeleted + remoteFailed
+      const failed = local.failed + remoteFailed
+      const error = local.error || remoteError
+      if (total === 0) ui.toast(target === 'resolved' ? t('clearNothingResolved') : t('clearNothing'))
+      else if (failed === 0) ui.toast(fill(t('clearedCount'), { n: total }), 'ok')
+      else if (failed === total) ui.toast(error || t('deleteFailed'), 'error')
+      else ui.toast(fill(t('clearedPartial'), { n: total - failed, failed }), 'error')
       refreshRecords({ mode: 'stale' })
     })
   }
@@ -695,12 +814,18 @@
 
   function syncHud() {
     if (!ui) return
-    ui.setHud({ visible: state.active, mode: activeMode(), connected: state.connected, counts: state.counts })
+    ui.setHud({
+      visible: state.active && !state.suppressHud,
+      mode: activeMode(),
+      connected: state.connected,
+      counts: effectiveCounts(),
+    })
   }
 
   function enterMode(source, options) {
     const config = options || {}
     if (state.restricted) return
+    if (ui && typeof ui.closeContextMenu === 'function') ui.closeContextMenu()
     if (state.hidden) {
       // An explicit activation always reveals the layers: activating while
       // hidden would otherwise look like nothing happened.
@@ -711,7 +836,7 @@
     state.activeSource = source || 'user'
     if (!state.active) {
       state.active = true
-      ui.setHud({ visible: true, mode: activeMode(), connected: state.connected })
+      syncHud()
       // A selection made before activation goes straight to the composer. It is
       // read *before* the repaint below: leaving annotation mode is what makes
       // the page carry our `<mark>` elements, and re-resolving here unwraps them
@@ -721,6 +846,9 @@
       // The marks already on the page move from the text itself to the overlay:
       // the page may not carry our nodes while a capture is reading it.
       refreshRecords({ mode: 'all' })
+      if (hasDesktopBridge() && state.activeSource !== 'sync') {
+        void send(EMBEDDED_MSG.modeChanged, { active: true, source: state.activeSource })
+      }
     } else {
       syncHud()
     }
@@ -761,6 +889,9 @@
       void send(MSG.background.pickResult, { pickId: pick.pickId, ok: false, reason: 'cancelled' })
     }
     refreshRecords({ mode: 'stale' })
+    if (hasDesktopBridge() && reason !== 'sync') {
+      void send(EMBEDDED_MSG.modeChanged, { active: false, source: String(reason || '') })
+    }
   }
 
   function toggleMode() {
@@ -802,6 +933,67 @@
     }
     const pageRect = anchor.pageRect || { w: 0, h: 0 }
     return `${Math.round(pageRect.w)}×${Math.round(pageRect.h)}`
+  }
+
+  /** Short human-readable label for the embedded right-click "Send element {description}" entry. */
+  function describeElementTarget(anchor) {
+    if (!anchor || anchor.kind !== 'element') return ''
+    const fingerprint = anchor.fingerprint || {}
+    const tag = fingerprint.tag ? String(fingerprint.tag) : 'element'
+    const text = fingerprint.textExcerpt
+      ? P.truncate(String(fingerprint.textExcerpt), 32)
+      : fingerprint.accessibleName
+        ? P.truncate(String(fingerprint.accessibleName), 32)
+        : ''
+    if (text) return `<${tag}> ${text}`
+    if (fingerprint.id) return `<${tag}#${P.truncate(String(fingerprint.id), 24)}>`
+    if (anchor.selector) return P.truncate(String(anchor.selector), 36)
+    return `<${tag}>`
+  }
+
+  /** Reuse annotation mode's element identification and anchor extraction at viewport (x, y). */
+  function captureElementAt(x, y) {
+    const subject = ns.anchor.meaningfulAt(x, y)
+    if (!subject) return null
+    const captured = ns.anchor.element(subject)
+    if (!captured || !captured.anchor) return null
+    const errors = ns.anchor.validate(captured.anchor)
+    if (errors.length > 0) return null
+    return { captured, description: describeElementTarget(captured.anchor) }
+  }
+
+  /** Build a standard element annotation record at (x, y) and submit directly to the current session. */
+  function quickSendElementAt(x, y, preCaptured) {
+    const hit = preCaptured ? { captured: preCaptured } : captureElementAt(x, y)
+    if (!hit || !hit.captured || !hit.captured.anchor) {
+      if (ui) ui.toast(t('anchorFailed'), 'error')
+      return Promise.resolve({ ok: false, error: t('anchorFailed') })
+    }
+    const captured = hit.captured
+    const rect =
+      captured.viewportRect ||
+      ns.geom.pageToViewport(captured.anchor.rect || captured.anchor.pageRect || { x: 0, y: 0, w: 0, h: 0 })
+    const viewport = viewportSize()
+    const cropRect = cropRectForViewport(rect, viewport)
+    const draft = buildDraft(captured.anchor, '', '')
+    draft.snapshot = {
+      at: new Date().toISOString(),
+      viewport: snapshotViewport(),
+      rect: cropRect,
+    }
+    return send(MSG.background.submit, { record: draft, cropRect, viewport })
+      .then(normalizeReply)
+      .then((normalized) => {
+        if (normalized.ok === false) {
+          const reason = replyError(normalized) || t('sendFailed')
+          if (ui) ui.toast(reason, 'error')
+          return { ok: false, error: reason }
+        }
+        if (normalized.record && typeof normalized.record.id === 'string') upsertRecord(normalized.record)
+        else void queryRecords()
+        if (ui) ui.toast(t('savedMark'), 'ok')
+        return { ok: true, record: normalized.record }
+      })
   }
 
   /**
@@ -863,6 +1055,9 @@
       summary: summaryOf(anchorState.anchor),
       rect: ns.geom.roundRect(rect),
     })
+    if (hasDesktopBridge()) {
+      void send(EMBEDDED_MSG.composerOpened, {})
+    }
     void loadTargets()
   }
 
@@ -959,6 +1154,9 @@
    */
   function loadTargets(force) {
     if (!ui) return Promise.resolve()
+    // Guest `<webview>` surfaces are intentionally restricted from listing
+    // sessions; submissions route to the host's currently focused session.
+    if (hasDesktopBridge() && hostBridge()?.surface === 'guest') return Promise.resolve()
     const failed = (reason) => {
       if (ui) ui.setTargets([], '', reason || t('targetFailed'))
     }
@@ -1172,14 +1370,16 @@
   function handlePickCancel(message) {
     if (!state.pick) return
     if (message.pickId && String(message.pickId) !== state.pick.pickId) return
+    if (state.submitting) return
+    const answeredElsewhere = message.reason === 'answered'
     state.pick = null
     clearAnchor()
     if (ui) {
       ui.setPickBanner(null)
       if (ui.isComposerOpen()) ui.closeComposer()
-      ui.toast(t('pickCancelled'))
+      if (!answeredElsewhere) ui.toast(t('pickCancelled'))
     }
-    if (state.activeSource === 'pick') leaveMode('pick-cancelled')
+    if (state.activeSource === 'pick') leaveMode(answeredElsewhere ? 'sync' : 'pick-cancelled')
     else syncHud()
   }
 
@@ -1350,6 +1550,12 @@
       ui.setCursor({ x, y })
       return
     }
+    if (isWebviewPoint(x, y)) {
+      resetHoverChain()
+      ui.setHover(null)
+      ui.setCursor(null)
+      return
+    }
     ui.setCursor({ x, y })
     const subject = subjectFor(ns.anchor.meaningfulAt(x, y))
     if (!subject) {
@@ -1394,7 +1600,7 @@
 
   function onPointerDown(event) {
     if (!state.active || event.button !== 0) return
-    if (ns.text.isOurs(event.target)) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
     const mode = activeMode()
     state.hoverPoint = { x: event.clientX, y: event.clientY }
     state.pointer.startX = event.clientX
@@ -1505,7 +1711,7 @@
       return
     }
     if (!wasDown) return
-    if (ns.text.isOurs(event.target)) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
     event.preventDefault()
     event.stopPropagation()
     if (ui) ui.setMarquee(null)
@@ -1545,37 +1751,156 @@
 
   function onClickCapture(event) {
     if (!state.active) return
-    if (ns.text.isOurs(event.target)) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
     event.preventDefault()
     event.stopPropagation()
   }
 
   function onMouseDownCapture(event) {
     if (!state.active || state.selectionGesture) return
-    if (ns.text.isOurs(event.target)) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
     event.preventDefault()
     event.stopPropagation()
   }
 
   function onDragStart(event) {
     if (!state.active) return
-    if (ns.text.isOurs(event.target)) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
     event.preventDefault()
   }
 
-  /**
-   * A right click on the page is a way out of annotation mode. It is disabled
-   * while the composer is open, where the context menu belongs to the textarea
-   * (paste, spellcheck), and inside our own chrome.
-   */
-  function onContextMenu(event) {
-    if (!state.active || !ui) return
-    if (!state.exitOnRightClick) return
-    if (ns.text.isOurs(event.target)) return
-    if (ui.isComposerOpen()) return
+  function onPointerLeave() {
+    if (!state.active || state.pointer.down || !ui) return
+    resetHoverChain()
+    ui.setHover(null)
+    ui.setCursor(null)
+    ui.setShiftDrop(null)
+  }
+
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'button',
+    'checkbox',
+    'color',
+    'file',
+    'hidden',
+    'image',
+    'radio',
+    'range',
+    'reset',
+    'submit',
+  ])
+
+  const isWebviewTarget = (target) =>
+    Boolean(
+      target &&
+        typeof target === 'object' &&
+        target.nodeType === 1 &&
+        String(target.tagName || '').toUpperCase() === 'WEBVIEW',
+    )
+
+  function isWebviewPoint(x, y) {
+    if (!document || typeof document.elementsFromPoint !== 'function') return false
+    try {
+      for (const node of document.elementsFromPoint(x, y) || []) {
+        if (node && node.nodeType === 1 && !ns.text.isOurs(node)) return isWebviewTarget(node)
+      }
+    } catch {}
+    return false
+  }
+
+  function isEditableTarget(target) {
+    let node = target && typeof target === 'object' ? (target.nodeType === 1 ? target : target.parentElement) : null
+    for (let guard = 0; node && guard < 16; guard += 1, node = node.parentElement) {
+      if (node.isContentEditable === true) return true
+      const tag = String(node.tagName || '').toUpperCase()
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true
+      if (tag === 'INPUT') return !NON_TEXT_INPUT_TYPES.has(String(node.type || 'text').toLowerCase())
+    }
+    return false
+  }
+
+  function isRightClickOnSelection(event) {
+    const selection = global.getSelection ? global.getSelection() : null
+    if (!selection || selection.isCollapsed || String(selection.toString() || '').trim() === '') return false
+    try {
+      if (event?.target && typeof selection.containsNode === 'function' && selection.containsNode(event.target, true)) {
+        return true
+      }
+      const x = Number(event?.clientX)
+      const y = Number(event?.clientY)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false
+      for (let i = 0; i < selection.rangeCount; i += 1) {
+        const r = selection.getRangeAt(i).getBoundingClientRect()
+        if (
+          r &&
+          r.width > 0 &&
+          r.height > 0 &&
+          x >= r.left - 4 &&
+          x <= r.right + 4 &&
+          y >= r.top - 4 &&
+          y <= r.bottom + 4
+        ) {
+          return true
+        }
+      }
+    } catch {}
+    return false
+  }
+
+  function openEmbeddedContextMenu(event) {
+    if (!ui || typeof ui.openContextMenu !== 'function') return
     event.preventDefault()
     event.stopPropagation()
-    leaveMode('contextmenu')
+    const x = Number(event.clientX) || 0
+    const y = Number(event.clientY) || 0
+    const hit = captureElementAt(x, y)
+    const items = [{ id: 'enter-mode', label: t('ctxEnterMode'), onSelect: () => enterMode('user') }]
+    if (hit) {
+      items.push({
+        id: 'send-element',
+        label: fill(t('ctxSendElement'), { description: hit.description }),
+        title: hit.description,
+        onSelect: () => void quickSendElementAt(x, y, hit.captured),
+      })
+    }
+    ui.openContextMenu({ x, y, items })
+  }
+
+  /**
+   * Capture-phase right click:
+   * - While active (and composer closed): exits annotation mode.
+   * - While idle in DSH Desktop (`<webview>` or host): `Alt+Right-Click` forces
+   *   our annotation menu even over editable inputs or custom app context menus.
+   */
+  function onContextMenu(event) {
+    if (!ui) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
+    if (state.active) {
+      if (!state.exitOnRightClick) return
+      if (ui.isComposerOpen()) return
+      event.preventDefault()
+      event.stopPropagation()
+      leaveMode('contextmenu')
+      return
+    }
+    if (!hasDesktopBridge()) return
+    if (event.altKey === true && !event.ctrlKey && !event.metaKey) {
+      openEmbeddedContextMenu(event)
+    }
+  }
+
+  /**
+   * Bubble-phase right click for DSH Desktop (`<webview>` and host self-marker):
+   * yields whenever the page or DSH app already claimed `contextmenu`
+   * (`defaultPrevented`), or when the user right-clicked an editable control or
+   * selected text so native Copy/Paste and app menus are never hijacked.
+   */
+  function onContextMenuBubble(event) {
+    if (!ui || state.active || !hasDesktopBridge()) return
+    if (event.defaultPrevented) return
+    if (ns.text.isOurs(event.target) || isWebviewTarget(event.target)) return
+    if (isEditableTarget(event.target) || isRightClickOnSelection(event)) return
+    openEmbeddedContextMenu(event)
   }
 
   /** Shift means "select text", so it gets a pointer guide of its own. */
@@ -1617,6 +1942,11 @@
       return
     }
     if (event.key !== 'Escape') return
+    if (ui && typeof ui.closeContextMenu === 'function' && ui.closeContextMenu()) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     if (!ui || !state.active) return
     // An open composer handles its own Esc: window capture runs first, so it
     // must not steal the key from the textarea.
@@ -1748,7 +2078,12 @@
     } else {
       refreshRecords({ mode: 'all' })
     }
-    if (persist) persistPrefs()
+    if (persist) {
+      persistPrefs()
+      if (hasDesktopBridge()) {
+        void send(EMBEDDED_MSG.hiddenChanged, { hidden: value })
+      }
+    }
   }
 
   function loadPrefs() {
@@ -1863,6 +2198,9 @@
       removeRecord(record.id)
       return
     }
+    // Ignore broadcasts belonging to other documents (e.g. host vs embedded <webview>).
+    const href = currentHref()
+    if (record.url && href !== '' && !P.sameDocument(record, href)) return
     upsertRecord(record)
     if (
       kind === 'updated' &&
@@ -1900,7 +2238,8 @@
     // The keyboard command toggles; the popup's button enters. A button that
     // reads "Annotate this page" must never leave the mode it names.
     if (message.mode === 'enter') {
-      if (!state.active) enterMode('user')
+      const source = message.source === 'sync' ? 'sync' : 'user'
+      if (!state.active) enterMode(source, { skipSelection: source === 'sync' })
       return
     }
     toggleMode()
@@ -1973,6 +2312,59 @@
       restoreOwnLayer()
       return Promise.resolve({ ok: true })
     }
+    if (type === EMBEDDED_MSG.deactivate) {
+      leaveMode(flat.source === 'sync' ? 'sync' : 'host')
+      return Promise.resolve({ ok: true })
+    }
+    if (type === EMBEDDED_MSG.theme) {
+      if (flat.tokens && typeof flat.tokens === 'object') {
+        state.themeTokens = flat.tokens
+        if (ui && typeof ui.setTheme === 'function') ui.setTheme(flat.tokens)
+      }
+      return Promise.resolve({ ok: true })
+    }
+    if (type === EMBEDDED_MSG.surface) {
+      if (typeof flat.suppressHud === 'boolean') {
+        const changed = state.suppressHud !== flat.suppressHud
+        state.suppressHud = flat.suppressHud
+        syncHud()
+        if (changed && state.suppressHud) {
+          emitSurfaceCounts(true)
+        }
+      }
+      if (flat.extraCounts && typeof flat.extraCounts === 'object') {
+        state.extraCounts = {
+          total: Math.max(0, Number(flat.extraCounts.total) || 0),
+          resolved: Math.max(0, Number(flat.extraCounts.resolved) || 0),
+        }
+        syncHud()
+      }
+      if (flat.indexMap && typeof flat.indexMap === 'object') {
+        state.indexMap = flat.indexMap
+        if (ui && !state.hidden) ui.setBadges(badgeItems())
+      }
+      return Promise.resolve({ ok: true })
+    }
+    if (type === EMBEDDED_MSG.composerClose) {
+      if (ui) {
+        if (ui.isComposerOpen()) ui.closeComposer()
+        if (typeof ui.closeContextMenu === 'function') ui.closeContextMenu()
+        ui.clearLocked()
+        ui.setHover(null)
+        ui.setCursor(null)
+      }
+      resetHoverChain()
+      clearAnchor()
+      return Promise.resolve({ ok: true })
+    }
+    if (type === EMBEDDED_MSG.hidden) {
+      applyHidden(flat.hidden === true, false)
+      return Promise.resolve({ ok: true })
+    }
+    if (type === EMBEDDED_MSG.refresh) {
+      void queryRecords()
+      return Promise.resolve({ ok: true })
+    }
     return undefined
   }
 
@@ -2003,6 +2395,9 @@
       onBadgeLines: badgeLines,
     })
     ui.mount()
+    if (state.themeTokens && typeof ui.setTheme === 'function') {
+      ui.setTheme(state.themeTokens)
+    }
     // The shadow root exists only now: before this every event target is a
     // page node, and `claimTypingKey` would have nothing to claim.
     state.uiMounted = true
@@ -2018,9 +2413,23 @@
     global.addEventListener('click', onClickCapture, true)
     global.addEventListener('dragstart', onDragStart, true)
     global.addEventListener('contextmenu', onContextMenu, true)
+    global.addEventListener('contextmenu', onContextMenuBubble, false)
+    if (document && document.documentElement && typeof document.documentElement.addEventListener === 'function') {
+      document.documentElement.addEventListener('pointerleave', onPointerLeave, false)
+    }
     global.addEventListener('scroll', onViewportChange, true)
     global.addEventListener('resize', onViewportChange, true)
-    if (api && api.runtime && api.runtime.onMessage) {
+    ns.receive = onRuntimeMessage
+    if (hasDesktopBridge()) {
+      const bridge = hostBridge()
+      if (bridge && typeof bridge.onMessage === 'function') {
+        try {
+          bridge.onMessage(onRuntimeMessage)
+        } catch {
+          // Ignore host listener registration errors.
+        }
+      }
+    } else if (api && api.runtime && api.runtime.onMessage) {
       try {
         if (platform !== undefined && typeof platform.onMessage === 'function') platform.onMessage(onRuntimeMessage)
         else api.runtime.onMessage.addListener(onRuntimeMessage)

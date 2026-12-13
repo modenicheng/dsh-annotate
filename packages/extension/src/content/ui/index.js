@@ -130,6 +130,7 @@
       clearTotal: 0,
       /** True while a screenshot has the whole layer stepped out of the frame. */
       captureSuppressed: false,
+      contextMenuOpen: false,
     }
 
     /**
@@ -166,6 +167,64 @@
     ctx.badges = badges.install(ctx)
     ctx.refreshPositions = refreshPositions
 
+    const ctxMenu = dom.createElement('div', 'ctx-menu')
+    ctxMenu.setAttribute('role', 'menu')
+    dom.setVisible(ctxMenu, false)
+
+    function closeContextMenu() {
+      if (!state.contextMenuOpen) return false
+      state.contextMenuOpen = false
+      ctxMenu.textContent = ''
+      dom.setVisible(ctxMenu, false)
+      return true
+    }
+
+    function openContextMenu(options) {
+      const items = Array.isArray(options && options.items) ? options.items : []
+      if (items.length === 0) {
+        closeContextMenu()
+        return
+      }
+      ctxMenu.textContent = ''
+      for (const item of items) {
+        if (!item) continue
+        if (item.separator === true) {
+          ctxMenu.appendChild(dom.createElement('div', 'ctx-menu-sep'))
+          continue
+        }
+        const btn = dom.createElement('button', 'ctx-menu-item', item.label || '')
+        btn.type = 'button'
+        btn.setAttribute('role', 'menuitem')
+        if (item.id) btn.dataset.action = String(item.id)
+        if (item.title) btn.title = String(item.title)
+        if (item.disabled === true) btn.disabled = true
+        btn.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          closeContextMenu()
+          if (typeof item.onSelect === 'function') item.onSelect()
+        })
+        ctxMenu.appendChild(btn)
+      }
+      state.contextMenuOpen = true
+      dom.setVisible(ctxMenu, true)
+      const size = dom.viewportSize()
+      const rect = ctxMenu.getBoundingClientRect ? ctxMenu.getBoundingClientRect() : { width: 220, height: 112 }
+      const width = Number(rect.width) || 220
+      const height = Number(rect.height) || 112
+      const left = dom.clamp(Number(options && options.x) || 0, 8, Math.max(8, size.width - width - 8))
+      const top = dom.clamp(Number(options && options.y) || 0, 8, Math.max(8, size.height - height - 8))
+      ctxMenu.style.left = `${Math.round(left)}px`
+      ctxMenu.style.top = `${Math.round(top)}px`
+    }
+
+    const onContextMenuGlobalPointerDown = (event) => {
+      if (!state.contextMenuOpen) return
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (path.includes(ctxMenu) || event.target === host) return
+      closeContextMenu()
+    }
+
     // Every argument here is an element, never a part's behaviour: `append()`
     // would otherwise stringify it into the page as text.
     shadow.append(
@@ -182,6 +241,7 @@
       ctx.overlay.shiftDrop,
       ctx.composer.node,
       ctx.hud.toast,
+      ctxMenu,
     )
     if (!host.isConnected) document.documentElement.appendChild(host)
 
@@ -193,10 +253,14 @@
       ctx.overlay.positionMarks()
     }
 
-    const onResize = () => refreshPositions()
+    const onResize = () => {
+      closeContextMenu()
+      refreshPositions()
+    }
     global.addEventListener('resize', onResize, true)
     global.addEventListener('scroll', onResize, true)
     global.addEventListener('pointerdown', ctx.badges.onGlobalPointerDown, true)
+    global.addEventListener('pointerdown', onContextMenuGlobalPointerDown, true)
 
     ctx.hud.syncHud()
     ctx.composer.closeComposer()
@@ -276,11 +340,27 @@
       isComposerOpen: ctx.composer.isComposerOpen,
       composerText: ctx.composer.composerText,
       focusComposer: ctx.composer.focusComposer,
+      openContextMenu,
+      closeContextMenu,
+      isContextMenuOpen: () => state.contextMenuOpen,
       setCaptureSuppressed,
+      setTheme(tokens) {
+        if (!tokens || typeof tokens !== 'object') return
+        for (const [key, value] of Object.entries(tokens)) {
+          if (typeof key !== 'string' || !key.startsWith('--')) continue
+          if (typeof value === 'string' && value.trim() !== '') {
+            host.style.setProperty(key, value.trim())
+          } else {
+            host.style.removeProperty(key)
+          }
+        }
+      },
       destroy() {
         global.removeEventListener('resize', onResize, true)
         global.removeEventListener('scroll', onResize, true)
         global.removeEventListener('pointerdown', ctx.badges.onGlobalPointerDown, true)
+        global.removeEventListener('pointerdown', onContextMenuGlobalPointerDown, true)
+        closeContextMenu()
         if (state.toastTimer) global.clearTimeout(state.toastTimer)
         if (state.clearTimer) global.clearTimeout(state.clearTimer)
         ctx.badges.cancelBadgeTimer()

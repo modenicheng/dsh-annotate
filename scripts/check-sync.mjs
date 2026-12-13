@@ -1,18 +1,20 @@
 /**
- * Fail when a generated protocol copy has drifted from its single source.
+ * Fail when a generated protocol copy or the webview content bundle has drifted
+ * from its single source.
  *
  * `scripts/sync-protocol.mjs` writes three artifacts: the plugin's copy, the
- * extension's ESM copy, and an IIFE build for classic content scripts. All are
- * committed so nothing has to resolve a workspace package at runtime, which
- * means CI and the pre-commit hook must prove they are still current. The
- * expected text comes from the same `buildArtifacts` the writer uses, so this
- * check cannot disagree with a fresh regeneration.
+ * extension's ESM copy, and an IIFE build for classic content scripts.
+ * `scripts/sync-webview-bundle.mjs` writes `packages/plugin/src/webview-bundle.js`
+ * from `packages/extension/manifest.json` and the classic content scripts. All
+ * are committed so nothing has to resolve a workspace package at runtime, which
+ * means CI and the pre-commit hook must prove they are still current.
  */
 
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 
 import { SOURCE_PATH, buildArtifacts } from './sync-protocol.mjs'
+import { BUNDLE_PATH, buildWebviewBundle } from './sync-webview-bundle.mjs'
 
 const root = SOURCE_PATH.replace(/packages[/\\]protocol[/\\]src[/\\]index\.js$/, '')
 const normalize = (text) => text.replace(/\r\n/g, '\n')
@@ -43,9 +45,6 @@ function mentionWireProblem(clientLiteral, protocolLiteral) {
   const wire = toRegExp(clientLiteral)
   const pattern = toRegExp(protocolLiteral)
   if (wire === null || pattern === null) return 'the mention literals no longer compile'
-  // Probes: plain and escaped labels, an id at the edges of the charset, and a
-  // malformed id (neither side may match). The bare-URI probe must match the
-  // protocol pattern but never the client one (chips are markdown only).
   const markdownProbes = [
     '@[批注 · 那段话](dsh-anno:an-20261118-ab12cd)',
     '@[a\\]b](dsh-anno:id_-Z9)',
@@ -55,8 +54,6 @@ function mentionWireProblem(clientLiteral, protocolLiteral) {
   for (const probe of markdownProbes) {
     const wireMatch = wire.exec(probe)?.[0] ?? null
     const patternMatch = pattern.exec(probe)?.[0] ?? null
-    // The protocol pattern's first alternative is the markdown form; when that
-    // is what matched, its whole match is exactly what the client must chip.
     const expected = patternMatch !== null && patternMatch.startsWith('@[') ? patternMatch : null
     if (wireMatch !== expected) {
       return `on "${probe}" the client WIRE matched ${JSON.stringify(wireMatch)} but the protocol pattern says ${JSON.stringify(expected)}`
@@ -127,15 +124,37 @@ if (source !== undefined) {
     )
   }
 
+  // D3: pre-generated webview content bundle shipped inside packages/plugin.
+  try {
+    const expectedBundle = normalize(await buildWebviewBundle())
+    let actualBundle
+    try {
+      actualBundle = normalize(await readFile(BUNDLE_PATH, 'utf8'))
+    } catch (error) {
+      problems.push(
+        error.code === 'ENOENT'
+          ? `${label(BUNDLE_PATH)} is missing`
+          : `${label(BUNDLE_PATH)} cannot be read: ${error.message}`,
+      )
+    }
+    if (actualBundle !== undefined && actualBundle !== expectedBundle) {
+      problems.push(
+        `${label(BUNDLE_PATH)} differs from extension content scripts (first difference at line ${firstDifference(expectedBundle, actualBundle)})`,
+      )
+    }
+  } catch (error) {
+    problems.push(`cannot compute expected webview bundle: ${error.message}`)
+  }
+
   if (problems.length === 0) {
     console.log(
-      `check-sync: ok (${artifacts.length} generated artifacts match the protocol source; mention wire pattern in sync)`,
+      `check-sync: ok (${artifacts.length} protocol artifacts + webview bundle match source; mention wire pattern in sync)`,
     )
   } else {
-    console.error('check-sync: generated protocol files are out of date:')
+    console.error('check-sync: generated artifacts are out of date:')
     for (const problem of problems) console.error(`  - ${problem}`)
     console.error(
-      '  Fix with: pnpm run sync-protocol (generated copies) or align packages/plugin/client.js WIRE with the mention pattern',
+      '  Fix with: pnpm run sync-protocol && pnpm run sync-webview-bundle (or align packages/plugin/client.js WIRE with the mention pattern)',
     )
     process.exitCode = 1
   }

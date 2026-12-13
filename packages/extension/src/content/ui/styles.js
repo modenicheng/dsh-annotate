@@ -114,6 +114,9 @@
   --halo: rgba(255, 255, 255, 0.35);
   --halo-soft: rgba(255, 255, 255, 0.4);
   --halo-strong: rgba(255, 255, 255, 0.55);
+  /* Vertical offset for floating HUD chrome (overridden on DSH Desktop below titlebar). */
+  --hud-top: 12px;
+  --pick-top: 58px;
 }
 *, *::before, *::after { box-sizing: border-box; }
 [f-hidden] { display: none !important; }
@@ -136,7 +139,7 @@
 .hud {
   position: fixed;
   z-index: 10;
-  top: 12px;
+  top: var(--hud-top);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -151,6 +154,8 @@
   border: 1px solid var(--wash-strong);
   font: var(--text-label) / var(--text-label-lh) var(--font-ui);
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .hud-dot {
   width: 8px;
@@ -181,6 +186,8 @@
   color: inherit;
   cursor: pointer;
   white-space: nowrap;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .hud-btn:hover:not(:disabled) { background: var(--wash-strong); }
 .hud-btn:disabled { opacity: 0.45; cursor: default; }
@@ -193,7 +200,7 @@
 .pick {
   position: fixed;
   z-index: 10;
-  top: 58px;
+  top: var(--pick-top);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -208,6 +215,8 @@
   box-shadow: var(--shadow-card);
   font: var(--text-label) / var(--text-label-lh) var(--font-ui);
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .pick-text { flex: 1 1 auto; white-space: pre-wrap; word-break: break-word; }
 .pick-meta {
@@ -318,6 +327,8 @@
   box-shadow: var(--shadow-pop);
   font: var(--text-label) / var(--text-label-lh) var(--font-ui);
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .composer-head {
   display: flex;
@@ -770,6 +781,8 @@
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   cursor: pointer;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .badge:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
 .badge[data-state="resolved"] { background: var(--ok-marker); }
@@ -869,6 +882,54 @@
 }
 .toast[data-tone="error"] { border-color: var(--danger); color: var(--danger-soft-ink); }
 .toast[data-tone="ok"] { border-color: var(--ok); }
+.ctx-menu {
+  position: fixed;
+  z-index: 12;
+  min-width: 196px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px;
+  border-radius: var(--radius-l);
+  background: var(--chrome-solid);
+  color: var(--ink);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--shadow-panel);
+  font: var(--text-label) / var(--text-label-lh) var(--font-ui);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  color: var(--ink);
+  font: var(--text-label) / var(--text-label-lh) var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-menu-item:hover:not(:disabled),
+.ctx-menu-item:focus-visible {
+  background: var(--wash);
+  color: var(--ink-hi);
+  outline: none;
+}
+.ctx-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ctx-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line-faint);
+}
 `
 
   ui.styles = { BADGE_PX, CSS }

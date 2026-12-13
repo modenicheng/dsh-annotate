@@ -115,6 +115,8 @@
       timeMinutes: '{n} min ago',
       timeHours: '{n} h ago',
       timeDays: '{n} d ago',
+      ctxEnterMode: 'Enter annotation mode',
+      ctxSendElement: 'Send element {description}',
     },
     zh: {
       modeAuto: '批注模式',
@@ -215,6 +217,8 @@
       timeMinutes: '{n} 分钟前',
       timeHours: '{n} 小时前',
       timeDays: '{n} 天前',
+      ctxEnterMode: '进入标注模式',
+      ctxSendElement: '发送元素 {description}',
     },
   }
 
