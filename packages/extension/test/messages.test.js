@@ -14,7 +14,13 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 import { CLIENT_FRAMES, SERVER_FRAMES } from '../src/shared/protocol.js'
-import { STORAGE_KEYS, TO_BACKGROUND, TO_BACKGROUND_POPUP, TO_CONTENT } from '../src/shared/messages.js'
+import {
+  EMBEDDED_WEBVIEW_MESSAGES,
+  STORAGE_KEYS,
+  TO_BACKGROUND,
+  TO_BACKGROUND_POPUP,
+  TO_CONTENT,
+} from '../src/shared/messages.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const extensionRoot = dirname(here)
@@ -59,6 +65,7 @@ const runtimeMessages = new Set([
   ...values(TO_CONTENT),
   ...values(TO_BACKGROUND_POPUP),
   ...values(STORAGE_KEYS),
+  ...values(EMBEDDED_WEBVIEW_MESSAGES),
   ...NON_MESSAGE_NAMES,
 ])
 

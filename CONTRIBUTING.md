@@ -103,11 +103,15 @@ Biome is pinned as the workspace's devDependency, so after one
 
 ## Generated files
 
-`packages/plugin/src/protocol.js` and
-`packages/extension/src/shared/protocol.js` are generated: edit
+`packages/plugin/src/protocol.js`, `packages/extension/src/shared/protocol.js`,
+and `packages/extension/src/shared/protocol.global.js` are generated: edit
 `packages/protocol/src/index.js`, then run `pnpm run sync-protocol` and commit
-the regenerated copies. `scripts/check-sync.mjs` fails the build otherwise. A
-wire-format change also bumps `PROTOCOL_VERSION` and updates the protocol tests.
+the regenerated copies. `packages/plugin/src/webview-bundle.js` is also
+generated from `packages/extension/manifest.json` and the classic content
+scripts via `pnpm run sync-webview-bundle` so the published npm plugin is
+self-contained. `scripts/check-sync.mjs` fails the build if any generated file
+drifts. A wire-format change also bumps `PROTOCOL_VERSION` and updates the
+protocol tests.
 
 ## Pull requests
 

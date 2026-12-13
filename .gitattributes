@@ -15,6 +15,9 @@
 *.md text eol=lf
 *.svg text eol=lf
 
+# Pre-generated D3 sync artefact (collapsed in GitHub PR diffs).
+packages/plugin/src/webview-bundle.js linguist-generated=true
+
 # Binary artefacts
 *.png binary
 *.jpg binary

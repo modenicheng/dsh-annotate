@@ -160,6 +160,10 @@ async function bootContentScript() {
   const seeked = []
   const viewportRect = { x: 100, y: 40, w: 120, h: 20 }
   const target = { nodeType: 1, nodeName: 'P' }
+  /** The composer's textarea: a node the content script must treat as its own. */
+  const ourNode = { nodeType: 1, nodeName: 'TEXTAREA' }
+  /** Whether `isOurs` answers "the annotation layer owns this node". */
+  let ownNodes = false
 
   const document = {
     title: 'harness',
@@ -311,7 +315,7 @@ async function bootContentScript() {
         chipLabel: () => 'p · 120×20',
         liveViewportRect: () => viewportRect,
       },
-      text: { isOurs: () => false },
+      text: { isOurs: () => ownNodes },
       geom: {
         normalizeRect: (rect) => ({
           x: Math.min(rect.x, rect.x + rect.w),
@@ -472,6 +476,11 @@ async function bootContentScript() {
     /** Point the fake `elementsFromPoint` at a different deepest element. */
     pointAt(next) {
       hit = next
+    },
+    ourNode,
+    /** Make `isOurs` answer "yes" for every node, as it does inside the shadow root. */
+    ownNodes(value) {
+      ownNodes = value === true
     },
     /** Scroll the page mid-gesture, the way a wheel event during a drag would. */
     scrollTo(x, y) {
@@ -1061,4 +1070,52 @@ test('exit after sending leaves the mode only when the preference is on', async 
   harness.setPrefs({ exitAfterSend: true })
   await sendOne()
   assert.equal(harness.ui.calls.hud.at(-1)?.visible, false, 'with the preference on, the ack leaves the mode')
+})
+
+test('a key typed in the composer stays with the composer, not the page', async () => {
+  const harness = await bootContentScript()
+  harness.ownNodes(true)
+
+  // A page that binds arrows and Space (carousel, gallery, video player) reads
+  // the keydown from a capture listener of its own; by the time it cancels the
+  // default the event is still on its way to the textarea, so the caret would
+  // stop moving and spaces would stop typing. The gesture layer claims the
+  // key before that, for both halves of the press.
+  for (const key of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'PageDown', 'a']) {
+    const down = harness.fire('keydown', { key, target: harness.ourNode })
+    assert.equal(down.propagationStopped, true, `${key} never reaches the page`)
+    assert.equal(down.defaultPrevented, true, `${key} cannot be cancelled out from under the textarea`)
+    const up = harness.fire('keyup', { key, target: harness.ourNode })
+    assert.equal(up.propagationStopped, true, `${key}'s release never reaches the page either`)
+  }
+})
+
+test('Esc, Enter and Tab in the composer are left to the handlers that own them', async () => {
+  const harness = await bootContentScript()
+  harness.ownNodes(true)
+  harness.ui.composerOpen = true
+
+  // Esc closes the card, Enter sends and Tab walks its focus cycle. Swallowing
+  // these would leave the user unable to cancel or send.
+  for (const key of ['Escape', 'Enter', 'Tab']) {
+    const event = harness.fire('keydown', { key, target: harness.ourNode })
+    assert.equal(event.propagationStopped, false, `${key} is not claimed by the typing guard`)
+    assert.equal(event.defaultPrevented, false, `${key} keeps its default action`)
+  }
+
+  const tab = harness.fire('keydown', { key: 'Tab' })
+  assert.equal(tab.defaultPrevented, false, 'and the composer still owns its Tab')
+})
+
+test('a key pressed on the page itself is never claimed', async () => {
+  const harness = await bootContentScript()
+  harness.ownNodes(false)
+
+  // With no annotation UI open the page keeps its own keyboard: a carousel app
+  // that binds arrows and Space must keep working.
+  for (const key of ['ArrowDown', ' ']) {
+    const down = harness.fire('keydown', { key })
+    assert.equal(down.propagationStopped, false, `${key} reaches the page`)
+    assert.equal(down.defaultPrevented, false, `${key} keeps its default action`)
+  }
 })

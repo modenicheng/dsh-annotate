@@ -268,6 +268,9 @@ Firefox session (M4.5c).
 
 ## M4.6 — Send an annotation into a new session
 
+**Status:** implemented; browser QA passed (2026-11-26, the maintainer's
+own run).
+
 **Goal:** the target picker's second arm — "this annotation starts a new
 conversation" — with the workspace chosen at send time: the default workspace,
 an existing one, or a brand-new directory. Design: [INTERACTION.md](INTERACTION.md)
@@ -321,7 +324,9 @@ the Host and degrades to (a) exactly.
 
 ### M4.7a — Anchors from what the picker already holds
 
-**Status:** planned.
+**Status:** superseded by M4.7c before release; the wire-level claim below
+(an extension-only change against every Host) was honoured, and the anchor
+widget itself never shipped.
 
 **Deliverables**
 
@@ -354,7 +359,9 @@ the Host and degrades to (a) exactly.
 
 ### M4.7b — Host-served directory browsing
 
-**Status:** planned.
+**Status:** implemented as shipped (route + message + browsing); the picker
+half was reshaped by M4.7c — landing, navigation, and fallback below describe
+the pre-c shape.
 
 **Deliverables**
 
@@ -388,8 +395,68 @@ the Host and degrades to (a) exactly.
   from home or a drive root down, needs no typed path, and an unreadable
   folder shows the Host's message inline without losing the comment.
 - The route refuses anonymous requests, never lists files, and bounds every
-  answer; against an older Host the same extension build keeps the anchor
-  flow working end to end.
+  answer; against an older Host the same extension build keeps a working
+  flow end to end.
+- `pnpm run check` stays green.
+
+### M4.7c — One flat directory browser
+
+**Status:** implemented; browser QA passed (2026-11-26, the maintainer's
+own run of the flat browser).
+
+M4.7a/b reached `dev` but no release; browser QA of the staged flow showed
+it classified one act — picking a directory — into a taxonomy
+(默认/已有/新建, then anchors/browse/manual) whose intermediate states hid the
+absolute path, the one fact the user cares about. The arm is flattened before
+first release; both wire stages stay as M4.7b defined them. See D26's
+revision note.
+
+**Deliverables**
+
+- The ＋ 新建会话 row opens a panel that mirrors the picker's own shape.
+  **Level one is the workspace list**: the **＋ 新建工作区** row first, then
+  the registered workspaces — one click targets that exact record
+  (`existing` + id, the same pick DSH's own UI makes), and the rows are
+  client-side catalog data, so the list works on every Host — a Host without
+  `/ext/anno/dirs` keeps a fully clickable workspace list beside the
+  typed-path form. The ＋ row opens **level two, the creation form**.
+- The creation form is the directory browser. Every open starts
+  from the locations view (`path=''`): the host home and the drive roots;
+  rows jump, the breadcrumb (locations chip › `D:` › `coding` …) makes every
+  ancestor one click, and Up climbs to the locations view and rests there.
+- The result line and the confirm button always name the exact absolute path
+  being acted on, live: an optional folder name adopts the directory
+  (使用 `{path}`) or creates a child (创建 `{path}`); the registered-workspace
+  badge shows inline when the path is already a workspace.
+- Confirming a registered directory sends `existing` + `workspaceId` — the
+  same record DSH's own picker would target, never re-registered; any other
+  path sends `new` + path as before.
+- The anchor mode is deleted (it never shipped): an incapable Host degrades
+  straight to the typed absolute path, now validated client-side by the
+  shared `validateDirsPath` rules; the manual toggle is two-way on capable
+  hosts — no dead ends.
+- Panel chrome: the head pairs an icon + text back button (Material Symbols
+  via Iconify, Apache-2.0) with a right-aligned breadcrumb — 新建会话 ›
+  工作区 › 位置 — whose ancestor segments navigate one level per click; both
+  panels share one layout and type system, and the whole overlay stylesheet
+  consumes a design-token layer instead of raw colours, radii and shadows.
+- Strings (both locales), styles, tests: locations view, breadcrumb jumps,
+  live result + badge, existing/new confirmation (case-insensitive on
+  Windows), live refusals (bad folder name, relative path), probe failure,
+  manual round-trip, Escape reset.
+
+**Acceptance criteria (c):**
+
+- Clicking a registered workspace targets it in one click (`existing`) on
+  every Host, including one without the dirs route.
+- From ＋ 新建会话, any absolute path on the Host is reachable by clicks
+  alone, and at every moment the exact path about to be used is visible in
+  the result line and on the confirm button.
+- Standing on a registered workspace and confirming targets that workspace
+  (`existing`); typing a folder name there creates a child (`new`) — the
+  difference is visible before the click.
+- Against an older Host (no `/ext/anno/dirs`), the same build offers the
+  typed path with the host note, and relative paths are refused before send.
 - `pnpm run check` stays green.
 
 ## M5 — Signing and distribution

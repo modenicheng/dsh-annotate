@@ -8,10 +8,20 @@
  * The picker owns its own reset so the composer does not have to know which
  * nodes or flags are involved in opening and closing it.
  *
- * The picker's second arm is "new session": a pinned action row above the list
- * opens a workspace sub-panel (default / an existing workspace / a brand-new
- * directory). Confirming a workspace targets a session the Host will create at
- * send time; the choice travels to `main.js` through `handlers.onTargetNew`.
+ * The picker's second arm is "new session", and its panel mirrors the
+ * picker's own shape (D26): the workspace list first — the ＋ 新建工作区 row
+ * pinned above the registered workspaces, one click on a workspace targeting
+ * that exact record the way DSH itself would (`existing` + id) — and the ＋
+ * row opening the creation form one level deeper. That form is the directory
+ * browser: the host's real tree via `/ext/anno/dirs` (M4.7b), starting from
+ * the locations view (home, drives) and reaching any absolute path through
+ * the breadcrumb. Registration is a property of the directory the user
+ * stands on, shown inline: confirming a registered directory targets that
+ * workspace (`existing`), any other path registers it (`new` + path). The
+ * result line and the confirm button always name the exact path being acted
+ * on; a host that cannot browse gets the typed absolute path (checked
+ * against the shared protocol rules) instead. The choice travels to
+ * `main.js` through `handlers.onTargetNew`.
  */
 ;(function installUiTarget(global) {
   const ns = (global.__DSH_ANNO__ = global.__DSH_ANNO__ || {})
@@ -23,7 +33,7 @@
    */
   function install(ctx) {
     const { t, state, handlers, dom } = ctx
-    const { createElement, setVisible, fill } = dom
+    const { createElement, createIcon, setVisible, fill } = dom
 
     const target = createElement('div', 'target')
     const targetButton = createElement('button', 'target-btn')
@@ -47,32 +57,92 @@
     targetNewRow.type = 'button'
     targetNewRow.append(createElement('span', 'target-row-title', t('targetNewRow')))
 
-    // The workspace sub-panel replaces the list while it is open. Its rows are
-    // an immediate choice, not a draft: picking one confirms the new-session
-    // target and closes the panel, the same shape as choosing a Session.
+    // The new-session sub-panel replaces the list while it is open: it is one
+    // directory browser — navigate anywhere on the host, and the result line
+    // always names the exact path the confirm button will act on.
     const targetNewPanel = createElement('div', 'target-new-panel')
     const targetNewHead = createElement('div', 'target-new-head')
-    const targetNewBack = createElement('button', 'target-back', t('targetBack'))
+    const targetNewBack = createElement('button', 'target-back')
     targetNewBack.type = 'button'
-    const targetNewHeadTitle = createElement('span', 'target-new-title', t('targetNewTitle'))
-    targetNewHead.append(targetNewBack, targetNewHeadTitle)
-    const targetNewOptions = createElement('div', 'target-new-options')
+    targetNewBack.append(createIcon('arrow-back'), createElement('span', 'target-back-text', t('targetBack')))
+    // The head is a real breadcrumb — 新建会话 › 工作区 › 位置 — right aligned,
+    // every ancestor segment one click away.
+    const targetNewCrumb = createElement('nav', 'target-new-crumb')
+    targetNewHead.append(targetNewBack, targetNewCrumb)
     const targetNewFields = createElement('div', 'target-new-fields')
-    const pathLabel = createElement('label', 'target-new-label', t('workspacePathLabel'))
-    const pathInput = createElement('input', 'target-new-path')
-    pathInput.type = 'text'
-    pathInput.placeholder = t('workspacePathPlaceholder')
-    pathInput.setAttribute('aria-label', t('workspacePathLabel'))
-    pathInput.spellcheck = false
+    // Level one mirrors the session picker itself: the ＋ 新建工作区 row
+    // first, then the registered workspaces — one click targets a workspace,
+    // the ＋ row goes one level deeper. Client-side catalog data, so the list
+    // works on every Host.
+    const targetNewOptions = createElement('div', 'target-new-options')
+    // The browser toolbar: climb one level, jump to the host home, and the
+    // breadcrumb of ancestors — every segment is a jump, the current directory
+    // is plain text. Together with the locations view this reaches any absolute
+    // path the host can read.
+    // The browser toolbar: two icon buttons (labelled for the tooltip) and the
+    // directory breadcrumb.
+    const fsToolbar = createElement('div', 'target-fs-head')
+    const fsUp = createElement('button', 'target-fs-btn')
+    fsUp.type = 'button'
+    fsUp.append(createIcon('arrow-upward'))
+    fsUp.title = t('fsUp')
+    fsUp.setAttribute('aria-label', t('fsUp'))
+    const fsHomeBtn = createElement('button', 'target-fs-btn')
+    fsHomeBtn.type = 'button'
+    fsHomeBtn.append(createIcon('home'))
+    fsHomeBtn.title = t('fsHome')
+    fsHomeBtn.setAttribute('aria-label', t('fsHome'))
+    const fsCrumb = createElement('nav', 'target-fs-crumb')
+    fsToolbar.append(fsUp, fsHomeBtn, fsCrumb)
+    const fsList = createElement('div', 'target-fs-list')
+    const nameLabel = createElement('label', 'target-new-label', t('workspaceNameLabel'))
+    const nameInput = createElement('input', 'target-new-name')
+    nameInput.type = 'text'
+    nameInput.placeholder = t('workspaceNamePlaceholder')
+    nameInput.setAttribute('aria-label', t('workspaceNameLabel'))
+    nameInput.spellcheck = false
+    // The one line the whole arm exists for: the exact absolute path the
+    // confirm button will act on, recomputed live while browsing or typing —
+    // with the registered-workspace badge when the host already knows it.
+    const resultRow = createElement('div', 'target-new-result')
+    const resultLabel = createElement('span', 'target-new-result-label', t('workspaceResultLabel'))
+    const resultBadge = createElement('span', 'target-new-result-badge', t('workspaceRegistered'))
+    const resultPath = createElement('span', 'target-new-result-path', '')
+    resultRow.append(resultLabel, resultBadge, resultPath)
     const titleLabel = createElement('label', 'target-new-label', t('workspaceTitleLabel'))
     const titleInput = createElement('input', 'target-new-title-input')
     titleInput.type = 'text'
     titleInput.placeholder = t('workspaceTitleLabel')
     titleInput.setAttribute('aria-label', t('workspaceTitleLabel'))
     titleInput.spellcheck = false
-    const targetNewUse = createElement('button', 'target-new-use', t('workspaceUse'))
+    const targetNewUse = createElement('button', 'target-new-use', t('workspaceChooseLocation'))
     targetNewUse.type = 'button'
-    targetNewFields.append(pathLabel, pathInput, titleLabel, titleInput, targetNewUse)
+    // The typed path is the degraded mode (D26): the only flow on a host that
+    // cannot browse, and a power shortcut behind a two-way toggle on one that
+    // can — never a dead end.
+    const manualToggle = createElement('button', 'target-new-manual-toggle', t('manualToType'))
+    manualToggle.type = 'button'
+    const pathLabel = createElement('label', 'target-new-label', t('workspacePathLabel'))
+    const pathInput = createElement('input', 'target-new-path')
+    pathInput.type = 'text'
+    pathInput.placeholder = t('workspacePathPlaceholder')
+    pathInput.setAttribute('aria-label', t('workspacePathLabel'))
+    pathInput.spellcheck = false
+    const manualHint = createElement('div', 'target-new-hint', t('fsManualHint'))
+    targetNewFields.append(
+      fsToolbar,
+      fsList,
+      nameLabel,
+      nameInput,
+      resultRow,
+      titleLabel,
+      titleInput,
+      targetNewUse,
+      manualToggle,
+      pathLabel,
+      pathInput,
+      manualHint,
+    )
     const targetNewError = createElement('div', 'target-new-error')
     targetNewPanel.append(targetNewHead, targetNewOptions, targetNewFields, targetNewError)
     setVisible(targetNewPanel, false)
@@ -177,7 +247,9 @@
     function renderTargetButton() {
       if (state.targetMode === 'new') {
         targetValue.textContent = fill(t('newSessionLabel'), { name: newSessionName() })
-        targetButton.title = t('targetNew')
+        // The full path is the one fact worth hovering for: the last segment
+        // alone cannot say where the workspace lives.
+        targetButton.title = String(state.newPath || t('targetNew'))
         return
       }
       const current = state.targets.find((item) => item.id === state.targetId)
@@ -190,6 +262,66 @@
     /** Workspace rows the Host reported; an older host sends none, which is fine. */
     function workspaces() {
       return Array.isArray(state.workspaces) ? state.workspaces : []
+    }
+
+    /**
+     * The breadcrumb chain from the filesystem top down to `path`, inclusive:
+     * `['D:\\', 'D:\\coding']`, `['/', '/home', '/home/u']`. Every entry but
+     * the last is a jump target; the last is where the user stands.
+     * @param {string} path
+     * @returns {string[]}
+     */
+    function crumbChain(path) {
+      const chain = []
+      let current = path
+      while (typeof current === 'string' && current !== '') {
+        chain.unshift(current)
+        current = parentDirectory(current) ?? ''
+      }
+      return chain
+    }
+
+    /**
+     * One step up from a host path, or `null` at a root. Windows and POSIX
+     * shapes both parse, because the registry reports the host's own separators.
+     * @param {string} path
+     * @returns {string | null}
+     */
+    function parentDirectory(path) {
+      const trimmed = path.replace(/[\\/]+$/, '')
+      if (trimmed === '') return null
+      if (/^[A-Za-z]:$/.test(trimmed)) return null
+      const cut = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'))
+      if (cut < 0) return null
+      if (cut === 0) return '/'
+      const parent = trimmed.slice(0, cut)
+      return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent
+    }
+
+    /**
+     * Join one folder name onto a location, keeping the separator the location
+     * itself uses, so the host always receives a native path.
+     * @param {string} anchor
+     * @param {string} name
+     * @returns {string}
+     */
+    function joinPath(anchor, name) {
+      const windows = anchor.includes('\\') || /^[A-Za-z]:/.test(anchor)
+      const separator = windows ? '\\' : '/'
+      const base = anchor.replace(/[\\/]+$/, '')
+      if (base === '') return `${separator}${name}`
+      return `${base}${separator}${name}`
+    }
+
+    /** The short name a breadcrumb segment shows; roots show as themselves. */
+    function lastSegment(path) {
+      const segments = path.split(/[\\/]/).filter((part) => part !== '')
+      return segments[segments.length - 1] ?? path
+    }
+
+    /** A folder name is one path segment, never a path or a dot-directory. */
+    function isBadName(name) {
+      return name === '.' || name === '..' || /[\\/]/.test(name) || name.includes('\0')
     }
 
     /**
@@ -207,11 +339,11 @@
       }
     }
 
-    /** The workspace name shown on the target button once a mode is chosen. */
+    /** The workspace name shown on the target button once a choice is made. */
     function newSessionName() {
       if (state.newMode === 'existing') {
         const workspace = workspaces().find((item) => item && item.id === state.newWorkspaceId)
-        return String((workspace && (workspace.title || workspace.path)) || t('workspaceDefault'))
+        return String((workspace && (workspace.title || workspace.path)) || t('targetNew'))
       }
       if (state.newMode === 'new') {
         const path = String(state.newPath || '').trim()
@@ -219,9 +351,9 @@
           .split(/[\\/]/)
           .filter((part) => part !== '')
           .pop()
-        return segment || t('workspaceNew')
+        return segment || t('targetNew')
       }
-      return t('workspaceDefault')
+      return t('targetNew')
     }
 
     /** @param {string} mode @param {string} [workspaceId] */
@@ -246,60 +378,374 @@
       if (typeof handlers.onTargetNew === 'function') handlers.onTargetNew(null)
     }
 
-    function renderNewPanel() {
-      targetNewOptions.textContent = ''
-      targetNewError.textContent = ''
-      setVisible(targetNewFields, state.newMode === 'new')
+    /** Windows-style paths compare the way their filesystem does. */
+    function pathKey(path) {
+      const trimmed = String(path).replace(/[\\/]+$/, '')
+      return trimmed.includes('\\') || /^[A-Za-z]:/.test(trimmed) ? trimmed.toLowerCase() : trimmed
+    }
 
-      /**
-       * @param {string} mode
-       * @param {string} label
-       * @param {string} [meta]
-       * @param {string} [workspaceId]
-       */
-      const addOption = (mode, label, meta, workspaceId) => {
-        const row = createElement('button', 'target-row target-new-option')
+    /**
+     * The registered workspace standing at `path`, if any. Registration is a
+     * property of the directory, not a choice the user makes: confirming a
+     * registered directory targets that exact workspace record — the same one
+     * DSH itself would use — instead of registering it a second time.
+     * @param {string} path
+     */
+    function workspaceAt(path) {
+      return (
+        workspaces().find((item) => item && typeof item.path === 'string' && pathKey(item.path) === pathKey(path)) ??
+        null
+      )
+    }
+
+    /**
+     * The sub-panel is two levels, the same shape as the picker itself: the
+     * workspace list, then the creation form the ＋ row opens.
+     */
+    function renderNewSessionPanel() {
+      const creating = state.newMode === 'new'
+      setVisible(targetNewOptions, !creating)
+      setVisible(targetNewFields, creating)
+      renderPanelCrumb(creating)
+      if (creating) renderBrowseArea()
+      else renderWorkspaceOptions()
+    }
+
+    /**
+     * The head breadcrumb: 新建会话 › 工作区 › 位置. Ancestor segments
+     * navigate (the picker, the workspace list); the current one just says
+     * where the user stands.
+     * @param {boolean} creating
+     */
+    function renderPanelCrumb(creating) {
+      targetNewCrumb.textContent = ''
+
+      /** @param {string} label @param {(() => void) | null} go */
+      const addSegment = (label, go) => {
+        if (targetNewCrumb.children.length > 0) targetNewCrumb.appendChild(createIcon('chevron-right'))
+        if (go === null) {
+          const here = createElement('span', 'target-new-crumb-here', label)
+          here.setAttribute('aria-current', 'page')
+          targetNewCrumb.appendChild(here)
+          return
+        }
+        const link = createElement('button', 'target-new-crumb-seg', label)
+        link.type = 'button'
+        link.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          go()
+        })
+        targetNewCrumb.appendChild(link)
+      }
+
+      addSegment(t('crumbNewSession'), closeNewPanel)
+      if (creating) {
+        addSegment(t('crumbWorkspace'), leaveBrowse)
+        addSegment(t('crumbLocation'), null)
+      } else {
+        addSegment(t('crumbWorkspace'), null)
+      }
+    }
+
+    /**
+     * Level one, mirroring the session picker's own shape: the ＋ 新建工作区
+     * row first, then every registered workspace — one click on a workspace
+     * targets that exact record (`existing` + id, the same pick DSH itself
+     * makes), and the ＋ row opens the creation form one level deeper.
+     */
+    function renderWorkspaceOptions() {
+      targetNewOptions.textContent = ''
+      const addRow = createElement('button', 'target-row target-new')
+      addRow.type = 'button'
+      addRow.append(createElement('span', 'target-row-title', t('workspaceNewRow')))
+      addRow.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        state.newMode = 'new'
+        renderNewSessionPanel()
+        if (state.newManual === true) pathInput.focus()
+        else nameInput.focus()
+      })
+      targetNewOptions.appendChild(addRow)
+      for (const workspace of workspaces()) {
+        if (!workspace || typeof workspace.id !== 'string' || workspace.id === '') continue
+        const path = String(workspace.path || '')
+        const row = createElement('button', 'target-row target-ws')
         row.type = 'button'
-        row.setAttribute('aria-pressed', state.newMode === mode ? 'true' : 'false')
-        row.append(createElement('span', 'target-row-title', label))
-        if (meta) row.append(createElement('span', 'target-row-meta', meta))
+        // The human title leads; the path — the directory's identity — rides
+        // beside it, truncated, and in full on hover.
+        row.append(createElement('span', 'target-row-title', String(workspace.title || path || workspace.id)))
+        if (path !== '') row.append(createElement('span', 'target-row-meta', path))
+        row.title = path
         row.addEventListener('click', (event) => {
           event.preventDefault()
           event.stopPropagation()
-          state.newMode = mode
-          state.newWorkspaceId = String(workspaceId || '')
-          if (mode === 'new') {
-            renderNewPanel()
-            pathInput.focus()
-            return
-          }
-          confirmNewSession(mode, workspaceId)
+          targetNewError.textContent = ''
+          state.newTitle = titleInput.value.trim()
+          confirmNewSession('existing', workspace.id)
         })
         targetNewOptions.appendChild(row)
       }
+    }
 
-      addOption('default', t('workspaceDefault'), '')
-      for (const workspace of workspaces()) {
-        if (!workspace || typeof workspace.id !== 'string' || workspace.id === '') continue
-        addOption(
-          'existing',
-          String(workspace.title || workspace.path || workspace.id),
-          String(workspace.path || ''),
-          workspace.id,
-        )
+    /**
+     * The folder browser: the host's real directories when it serves
+     * `/ext/anno/dirs`, the typed absolute path when it cannot. Whatever the
+     * mode, the result line and the confirm button always name the exact path
+     * that will be registered — the user never has to predict it.
+     */
+    function renderBrowseArea() {
+      const capable = typeof handlers.onBrowseDirs === 'function' && state.fsUnsupported !== true
+      // A host that cannot browse has no other flow: the typed path is the
+      // whole screen, and the toggle stays hidden rather than dead-ending.
+      state.newManual = state.newManual === true || capable !== true
+      const manual = state.newManual === true
+
+      renderCrumb()
+      fsList.textContent = ''
+      renderFsRows()
+      setVisible(fsToolbar, !manual)
+      setVisible(fsList, !manual)
+      setVisible(nameLabel, !manual)
+      setVisible(nameInput, !manual)
+      setVisible(pathLabel, manual)
+      setVisible(pathInput, manual)
+      setVisible(manualHint, capable !== true)
+      setVisible(manualToggle, capable)
+      manualToggle.textContent = t(manual ? 'manualToBrowse' : 'manualToType')
+      renderResult()
+      if (capable) startBrowse()
+    }
+
+    /** The breadcrumb of the current directory; every ancestor is a jump. */
+    function renderCrumb() {
+      fsCrumb.textContent = ''
+      fsHomeBtn.disabled = state.fsHome === ''
+      if (state.fsBusy === true || state.fsReady !== true) {
+        fsUp.disabled = true
+        return
       }
-      addOption('new', t('workspaceNew'), '')
+      if (state.fsError !== '') {
+        // Keep the last known location legible beside the error the list carries.
+        fsUp.disabled = true
+        fsCrumb.append(
+          createElement('span', 'target-fs-sep', '›'),
+          createElement('span', 'target-fs-here', state.fsPath),
+        )
+        return
+      }
+      if (Array.isArray(state.fsRoots)) {
+        fsUp.disabled = true
+        return
+      }
+      fsUp.disabled = false
+      const chain = crumbChain(state.fsPath)
+      for (const [index, path] of chain.entries()) {
+        if (index > 0) fsCrumb.append(createIcon('chevron-right'))
+        if (index === chain.length - 1) {
+          fsCrumb.append(createElement('span', 'target-fs-here', lastSegment(path)))
+          continue
+        }
+        const jump = createElement('button', 'target-fs-seg', lastSegment(path))
+        jump.type = 'button'
+        jump.title = path
+        jump.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          browseDirs(path)
+        })
+        fsCrumb.append(jump)
+      }
+    }
+
+    /**
+     * Client-side shape check for the typed path, from the same shared
+     * protocol rules the host enforces: catching a relative path here beats a
+     * host refusal after the send.
+     * @param {string} path
+     * @returns {string} '' when usable
+     */
+    function manualPathError(path) {
+      const protocol = globalThis.__DSH_PROTOCOL__
+      if (!protocol || typeof protocol.validateDirsPath !== 'function') return ''
+      const errors = protocol.validateDirsPath(path)
+      return Array.isArray(errors) && errors.length > 0 ? t('workspacePathInvalid') : ''
+    }
+
+    /**
+     * The live result: the exact path the confirm button will act on, shown
+     * as a line — with the registered badge when the host already knows the
+     * directory — and again inside the button's own label, so the outcome is
+     * readable before anything is committed.
+     */
+    function renderResult() {
+      let path = null
+      let action = 'use'
+      if (state.newManual === true) {
+        path = pathInput.value.trim()
+        const invalid = path === '' ? '' : manualPathError(path)
+        if (invalid !== '') {
+          resultBadge.setAttribute('f-hidden', '')
+          resultPath.className = 'target-new-result-path is-invalid'
+          resultPath.textContent = invalid
+          targetNewUse.disabled = true
+          targetNewUse.textContent = t('workspaceChooseLocation')
+          return
+        }
+      } else if (state.fsReady === true && !Array.isArray(state.fsRoots)) {
+        const name = nameInput.value.trim()
+        if (isBadName(name)) {
+          resultBadge.setAttribute('f-hidden', '')
+          resultPath.className = 'target-new-result-path is-invalid'
+          resultPath.textContent = t('workspaceNameInvalid')
+          targetNewUse.disabled = true
+          targetNewUse.textContent = t('workspaceChooseLocation')
+          return
+        }
+        path = name === '' ? state.fsPath : joinPath(state.fsPath, name)
+        action = name === '' ? 'use' : 'create'
+      }
+      if (path === null || path === '') {
+        resultBadge.setAttribute('f-hidden', '')
+        resultPath.className = 'target-new-result-path is-empty'
+        resultPath.textContent = t('fsPickLocation')
+        targetNewUse.disabled = true
+        targetNewUse.textContent = t('workspaceChooseLocation')
+        return
+      }
+      const workspace = workspaceAt(path)
+      if (workspace !== null) resultBadge.removeAttribute('f-hidden')
+      else resultBadge.setAttribute('f-hidden', '')
+      resultPath.className = 'target-new-result-path'
+      resultPath.textContent = path
+      resultPath.title = path
+      targetNewUse.disabled = false
+      targetNewUse.textContent = fill(
+        t(action === 'create' && workspace === null ? 'workspaceCreateAt' : 'workspaceUseAt'),
+        { path },
+      )
+    }
+
+    /** The browse list: loading, an inline error, the locations view, or one level. */
+    function renderFsRows() {
+      if (state.fsBusy === true || state.fsReady !== true) {
+        fsList.appendChild(createElement('div', 'target-empty', t('fsLoading')))
+        return
+      }
+      if (state.fsError !== '') {
+        fsList.appendChild(createElement('div', 'target-new-error', state.fsError))
+        return
+      }
+      /**
+       * @param {string} label
+       * @param {string} path
+       * @param {boolean} [pathFirst]
+       */
+      const addRow = (label, path, pathFirst) => {
+        const row = createElement('button', 'target-row target-fs-row')
+        row.type = 'button'
+        const titleClass = pathFirst === true ? 'target-row-title target-row-path' : 'target-row-title'
+        const title = createElement('span', titleClass, label)
+        title.title = path
+        row.append(title)
+        row.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          browseDirs(path)
+        })
+        fsList.appendChild(row)
+      }
+      if (Array.isArray(state.fsRoots)) {
+        // The locations view is the top of the world: home first, then the
+        // drives. (The registered workspaces are their own group above.)
+        if (state.fsHome !== '') addRow(t('fsHome'), state.fsHome)
+        for (const root of state.fsRoots) addRow(String(root), String(root), true)
+        return
+      }
+      if (state.fsEntries.length === 0) {
+        fsList.appendChild(createElement('div', 'target-empty', t('fsEmpty')))
+        return
+      }
+      for (const entry of state.fsEntries) {
+        if (!entry || typeof entry.path !== 'string' || entry.path === '') continue
+        addRow(String(entry.name || entry.path), entry.path)
+      }
+      if (state.fsTruncated === true) fsList.appendChild(createElement('div', 'target-empty', t('fsTruncated')))
+    }
+
+    /**
+     * Begin browsing once per composer open: one probe decides whether the
+     * host can browse at all, and every open starts from the locations view —
+     * the known workspaces, the home and the drives — instead of guessing
+     * where the user probably wants to be.
+     */
+    function startBrowse() {
+      if (state.fsReady === true || state.fsBusy === true || state.fsUnsupported === true) return
+      if (typeof handlers.onBrowseDirs !== 'function') {
+        state.fsUnsupported = true
+        return
+      }
+      browseDirs('')
+    }
+
+    /**
+     * Ask the host for one level of its tree. A failure before the first
+     * success retires the browser for this open — the typed absolute path is
+     * the whole flow then; a later failure keeps the current level and shows
+     * the host's message inline.
+     * @param {string} path
+     */
+    function browseDirs(path) {
+      if (typeof handlers.onBrowseDirs !== 'function') {
+        state.fsUnsupported = true
+        return
+      }
+      state.fsBusy = true
+      state.fsError = ''
+      renderBrowseArea()
+      Promise.resolve(handlers.onBrowseDirs(path)).then(
+        (reply) => {
+          state.fsBusy = false
+          if (reply && reply.ok === true) {
+            // Adopt the level even while the user types a path by hand: the
+            // position waits behind the toggle instead of being thrown away.
+            state.fsReady = true
+            const roots = Array.isArray(reply.roots) ? reply.roots : null
+            state.fsRoots = roots
+            // Only the locations answer carries `home`; a plain listing must
+            // not wipe it, or the home button dies after one jump.
+            if (typeof reply.home === 'string') state.fsHome = reply.home
+            state.fsPath = roots !== null ? '' : String(reply.path || path)
+            state.fsParent = typeof reply.parent === 'string' ? reply.parent : ''
+            state.fsEntries = Array.isArray(reply.entries) ? reply.entries : []
+            state.fsTruncated = reply.truncated === true
+          } else if (state.fsReady !== true) {
+            state.fsUnsupported = true
+          } else {
+            state.fsError = String((reply && reply.error) || t('fsFailed'))
+          }
+          renderBrowseArea()
+        },
+        () => {
+          state.fsBusy = false
+          if (state.fsReady !== true) state.fsUnsupported = true
+          else state.fsError = t('fsFailed')
+          renderBrowseArea()
+        },
+      )
     }
 
     function openNewPanel() {
       state.newPanelOpen = true
       state.newMode = 'default'
       state.newWorkspaceId = ''
+      targetNewError.textContent = ''
       setVisible(targetSearch, false)
       setVisible(targetList, false)
       setVisible(targetNewRow, false)
       setVisible(targetNewPanel, true)
-      renderNewPanel()
+      renderNewSessionPanel()
       targetNewBack.focus()
     }
 
@@ -432,7 +878,7 @@
       )
       renderTargetButton()
       if (state.targetOpen) {
-        if (state.newPanelOpen === true) renderNewPanel()
+        if (state.newPanelOpen === true) renderNewSessionPanel()
         else renderTargetList()
       }
     }
@@ -448,8 +894,20 @@
       state.newWorkspaceId = ''
       state.newPath = ''
       state.newTitle = ''
+      state.newManual = false
+      state.fsReady = false
+      state.fsUnsupported = false
+      state.fsBusy = false
+      state.fsPath = ''
+      state.fsParent = ''
+      state.fsEntries = []
+      state.fsRoots = null
+      state.fsHome = ''
+      state.fsTruncated = false
+      state.fsError = ''
       targetSearch.value = ''
       pathInput.value = ''
+      nameInput.value = ''
       titleInput.value = ''
       targetNewError.textContent = ''
       setVisible(targetNewPanel, false)
@@ -487,32 +945,107 @@
       if (targetNewRow.disabled) return
       openNewPanel()
     })
+    /** Return from the creation form to the workspace list without choosing. */
+    function leaveBrowse() {
+      state.newMode = 'default'
+      renderNewSessionPanel()
+      targetNewBack.focus()
+    }
+
+    /** Refuse a folder name that is really a path, keeping the panel open. */
+    function refuseBadName() {
+      targetNewError.textContent = t('workspaceNameInvalid')
+      nameInput.focus()
+    }
+
+    /** Commit the path the result line names; the button is disabled otherwise. */
+    function confirmWorkspace() {
+      let path = ''
+      if (state.newManual === true) {
+        path = pathInput.value.trim()
+        if (path === '') {
+          targetNewError.textContent = t('workspacePathRequired')
+          pathInput.focus()
+          return
+        }
+        const invalid = manualPathError(path)
+        if (invalid !== '') {
+          targetNewError.textContent = invalid
+          pathInput.focus()
+          return
+        }
+      } else {
+        if (state.fsReady !== true || Array.isArray(state.fsRoots)) return
+        const name = nameInput.value.trim()
+        if (isBadName(name)) {
+          refuseBadName()
+          return
+        }
+        path = name === '' ? state.fsPath : joinPath(state.fsPath, name)
+      }
+      targetNewError.textContent = ''
+      state.newTitle = titleInput.value.trim()
+      // A directory the host already registered is targeted as that workspace —
+      // the same record DSH itself would use — never registered a second time.
+      const workspace = workspaceAt(path)
+      if (workspace !== null) {
+        state.newPath = ''
+        confirmNewSession('existing', workspace.id)
+        return
+      }
+      state.newPath = path
+      confirmNewSession('new')
+    }
+
     targetNewBack.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
-      closeNewPanel()
+      if (state.newMode === 'new' && state.newPanelOpen === true) leaveBrowse()
+      else closeNewPanel()
     })
     targetNewUse.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
-      const path = pathInput.value.trim()
-      if (path === '') {
-        targetNewError.textContent = t('workspacePathRequired')
-        pathInput.focus()
-        return
-      }
-      targetNewError.textContent = ''
-      state.newPath = path
-      state.newTitle = titleInput.value.trim()
-      confirmNewSession('new')
+      confirmWorkspace()
+    })
+    fsUp.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      // `fsParent === ''` at a filesystem top means the roots view is Up.
+      browseDirs(Array.isArray(state.fsRoots) ? '' : state.fsParent)
+    })
+    fsHomeBtn.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      if (state.fsHome !== '') browseDirs(state.fsHome)
+    })
+    manualToggle.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      state.newManual = !(state.newManual === true)
+      renderBrowseArea()
+      if (state.newManual === true) pathInput.focus()
+      else nameInput.focus()
+    })
+    nameInput.addEventListener('input', () => {
+      if (targetNewError.textContent !== '') targetNewError.textContent = ''
+      renderResult()
     })
     pathInput.addEventListener('input', () => {
-      state.newPath = pathInput.value.trim()
       if (targetNewError.textContent !== '') targetNewError.textContent = ''
+      renderResult()
     })
     titleInput.addEventListener('input', () => {
       state.newTitle = titleInput.value.trim()
     })
+    for (const input of [nameInput, pathInput, titleInput]) {
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return
+        event.preventDefault()
+        event.stopPropagation()
+        confirmWorkspace()
+      })
+    }
     targetSearch.addEventListener('input', () => {
       state.targetQuery = targetSearch.value
       state.targetActive = 0
@@ -527,8 +1060,12 @@
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
-          if (state.newPanelOpen === true) closeNewPanel()
-          else closeTargetPanel()
+          if (state.newPanelOpen === true) {
+            // Escape walks the panel backwards: creation form → workspace
+            // list → out, one level per press.
+            if (state.newMode === 'new') leaveBrowse()
+            else closeNewPanel()
+          } else closeTargetPanel()
           return
         }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

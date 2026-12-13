@@ -796,3 +796,81 @@ disclosure stays narrower than the powers its token already grants
 level per request, no files, no metadata, no symlink targets. The typed
 absolute path survives as a demoted "advanced" input, because a remote host
 and a machine before DSH's first run have no anchors to offer.
+
+**Revision (M4.7c, before any of it shipped).** Stages one and two never
+reached a release, and browser-QAing them exposed that the flow classified
+what is fundamentally one thing — picking a directory — into a taxonomy
+(默认/已有/新建, then anchors/browse/manual) whose intermediate states hid the
+one fact the user actually cares about: the absolute path. The arm is
+redesigned flat before first release, keeping both wire stages: one directory
+browser, opened directly by ＋ 新建会话, starting from the locations view
+(registered workspaces, home, drives — every row a jump, never a silent
+confirm); the result line and the confirm button always name the exact
+absolute path being acted on; registration is a property of the directory
+shown as an inline badge, and confirming a registered directory sends
+`existing` + id exactly as DSH's own workspace picker would, so any other
+path sends `new`. The anchor mode is deleted (nothing shipped with it; an old
+Host now degrades straight to the typed path), and the typed path gains
+client-side validation from the same shared protocol rules the Host
+enforces. The registered workspaces keep a one-click list — that part of the
+M4.6 flow was right, it is client-side catalog data that works on every Host,
+and one click is exactly how DSH itself targets an existing workspace — and
+the panel mirrors the session picker's own shape: the ＋ 新建工作区 row pinned
+first, the creation form one level deeper. No wire surface changes: both
+stages' routes and bodies are exactly as stage two defined them.
+
+## D27 — DSH Desktop host & `<webview>` surfaces ship inside `packages/plugin` with a pre-generated bundle and host-scoped privileges
+
+**Context.** DSH Desktop (`dsh-app://app/`) embeds a sidebar `<webview>` browser
+alongside its own Electron renderer. Users working inside Desktop want to
+annotate both the host workspace and embedded `<webview>` pages without
+installing a separate browser extension or adding a fourth npm package (D1).
+At the same time, an embedded `<webview>` loads arbitrary third-party pages, so
+it cannot share the trust level of the DSH host page or the browser extension's
+isolated world.
+
+**Decision.**
+- **Pre-generated bundle inside `packages/plugin` (D1, D3).**
+  `scripts/sync-webview-bundle.mjs` concatenates the classic content scripts in
+  `packages/extension/manifest.json` load order (excluding `platform.js`) into
+  `packages/plugin/src/webview-bundle.js`. `scripts/check-sync.mjs` enforces
+  parity. At runtime `/ext/anno/webview/bundle.js` reads this co-located file
+  directly, so `npm pack ./packages/plugin` works standalone with no sibling
+  monorepo lookup.
+- **Same-origin HTTP RPC + nudge-only SSE (D24).** Desktop surfaces communicate
+  through page-gated `/ext/anno/webview/rpc` and subscribe to `/ext/anno/events`
+  for payload-free nudges (`anno.nudge`, `pick.nudge`), pulling authoritative
+  state (`anno.picks`, `anno.query`) over HTTP. Regular web browsers
+  (`protocol !== 'dsh-app:'`) skip desktop mounting entirely (zero observers or
+  polling). Active Desktop presence is tracked via `anno.desktop.presence`
+  heartbeats rather than raw SSE client counts, preserving `annotate_pick`
+  fast-fail on regular web sessions; answering a pick broadcasts `pick.cancel`
+  to dismiss banners on every other surface.
+- **Guest isolation and privileged host mediation.** `/ext/anno/webview/rpc`
+  defaults to `surface: 'guest'` (fail-closed), restricts guests to a minimal
+  allowlist (`anno.content.ready`, `anno.query`, `anno.status`, `anno.submit`,
+  `anno.pick.result`), requires a non-empty `guestUrl` matching `sameDocument`,
+  persists `anno.pick.result` answers through `bridge.createRecord()` with the same `guestUrl` check, and strips untrusted `routing.sessionId`. Single-record deletion from a guest
+  and bulk clear from the host HUD execute on the privileged `host` path
+  (`anno.mutate` with `expectedUrl` ownership verification, and host-only
+  `anno.clear`). Guest injection uses an independent random `hostKey`
+  (`configurable: false`) and `nonce`, refuses to install `__DSH_ANNO_BRIDGE__`
+  over preexisting accessors or non-configurable properties, deletes
+  `window.__DSH_ANNO_BRIDGE__` immediately after closure capture, and prefers
+  the captured bridge over `window.chrome.runtime`.
+- **Screenshots and context menu.** Before calling Electron's
+  `webview.capturePage(rect)` on guest `anno.submit` and `anno.pick.result`, the host sends
+  `anno.capture.hide`, waits two animation frames, captures, and restores via
+  `anno.capture.restore`. The `dsh-app:` host renderer has no native screenshot
+  API exposed by DSH's preload, so host-surface annotations submit DOM/text
+  anchors without inventing a DOM rasterizer dependency (D1). Desktop surfaces
+  expose a bubble-phase context menu only on non-editable, non-selected targets
+  where the page did not call `preventDefault()`; browser extensions are
+  unaffected.
+
+**Consequences.** Because `<webview>` injection runs via `executeJavaScript` in
+the guest page's main world (no preload / isolated world from the plugin side),
+a malicious page that patches JavaScript builtins before injection remains
+within the same-world threat model. The bootstrap hardening raises the bar
+against casual page scripts, while the server-side guest allowlist, `guestUrl`
+binding, and session-routing strip remain the authoritative security boundary.
