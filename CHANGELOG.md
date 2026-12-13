@@ -1,5 +1,44 @@
 # Changelog
 
+## [1.1.0](https://github.com/modenicheng/dsh-annotate/compare/v1.0.0...v1.1.0) (2026-12-13)
+
+**DSH Desktop support.** The plugin can now annotate DSH Desktop's host window (`dsh-app://`) and the pages in its sidebar `<webview>` without the browser extension. `<webview>` submissions carry a cropped screenshot; host-window submissions carry DOM, text, and anchor context only, because DSH's preload exposes no host-window screenshot API. This needs a DSH Desktop build that serves `dsh-app://` and exposes `connection.authentication` (verified on 0.2.1-rc.2 / Electron 44). `PROTOCOL_VERSION` stays at 1; regular Firefox / Zen / Chromium extension flows and `dsh web` sessions are unchanged.
+
+
+### Features
+
+* browse the host directory tree for a new workspace (M4.7b) ([#47](https://github.com/modenicheng/dsh-annotate/issues/47)) ([2d5987a](https://github.com/modenicheng/dsh-annotate/commit/2d5987aa0f9764dda05c182e1a99da0ca2682a83))
+* choose the new workspace from known locations (M4.7a) ([#46](https://github.com/modenicheng/dsh-annotate/issues/46)) ([7273a5b](https://github.com/modenicheng/dsh-annotate/commit/7273a5b7f59e5ba3648ff60fb90344177d366fc4))
+* **desktop:** add DSH Desktop webview and self-annotation integration ([#58](https://github.com/modenicheng/dsh-annotate/pull/58)) ([0fb6a68](https://github.com/modenicheng/dsh-annotate/commit/0fb6a6842ae0546e9bd80ace57b2009fbdd6f9d3))
+* flatten the new-workspace picker into one directory browser (M4.7c) ([#48](https://github.com/modenicheng/dsh-annotate/issues/48)) ([1caabf5](https://github.com/modenicheng/dsh-annotate/commit/1caabf5c1c34142dd59b9d2a2f35b7c650a597d9))
+* icons ship as assets; the directory breadcrumb keeps its tail ([#52](https://github.com/modenicheng/dsh-annotate/issues/52)) ([a4726ed](https://github.com/modenicheng/dsh-annotate/commit/a4726ed6d38ac975f98a62a70dfab7232731eee7))
+* keep registered workspaces one click away in the flat picker (M4.7c) ([#49](https://github.com/modenicheng/dsh-annotate/issues/49)) ([29641b7](https://github.com/modenicheng/dsh-annotate/commit/29641b7aefe175f86969c9f5d43188ef49942b08))
+* mirror the picker's own shape in the new-session panel (M4.7c) ([#50](https://github.com/modenicheng/dsh-annotate/issues/50)) ([fe11e66](https://github.com/modenicheng/dsh-annotate/commit/fe11e66cec4d6079ca31cf1e06a7bde95d93a5c5))
+* panel chrome redesign and a design-token layer for the HUD ([#51](https://github.com/modenicheng/dsh-annotate/issues/51)) ([1e2ee83](https://github.com/modenicheng/dsh-annotate/commit/1e2ee83a1e078bfbfa7ad181ad2b6b8a45ade89b))
+
+
+### Bug Fixes
+
+* **extension:** keep keys typed in the composer away from the page ([a76ccfa](https://github.com/modenicheng/dsh-annotate/commit/a76ccfa5671549992de3ee864f90dd851631f0d6))
+* **plugin:** show the whole page URL on the annotation card ([fe77865](https://github.com/modenicheng/dsh-annotate/commit/fe778658d24b2daeedc05e9c9ef7d5bbc3edfc5e))
+* **release:** check out the run ref before the npm lane's local action ([626ed43](https://github.com/modenicheng/dsh-annotate/commit/626ed433e0b06b9d5cf95031908bdaa4a379e73c))
+* **release:** each publish lane verifies itself ([49a5812](https://github.com/modenicheng/dsh-annotate/commit/49a58127c86a1cd53261395a87640b1f676b79fc))
+* **release:** read the Edge publish opt-in through the channels job ([4d44814](https://github.com/modenicheng/dsh-annotate/commit/4d44814bfa7799649ff2a72a6a1e30641411ac6a))
+* **release:** split the asset pattern list before handing it to gh ([ec6f375](https://github.com/modenicheng/dsh-annotate/commit/ec6f3756dc82b68e82d1218b526df0b98ae883aa))
+* **release:** treat AMO's approval timeout as an accepted submission ([c8a340f](https://github.com/modenicheng/dsh-annotate/commit/c8a340f6b86e640be1db5e4feafd47105ccc56e4))
+* **release:** verify inline and refresh the AMO lane actions from the run ref ([ff26995](https://github.com/modenicheng/dsh-annotate/commit/ff26995d51a4909a36d77af0e3a6a6cd4fcec4b1))
+
+
+### Documentation
+
+* post-1.0.0 documentation batch ([#44](https://github.com/modenicheng/dsh-annotate/issues/44)) ([4a00cff](https://github.com/modenicheng/dsh-annotate/commit/4a00cff669325ea97574c1254a1eb2a78cfd12f1))
+* store listings live, agent-first install, README without internal status ([#54](https://github.com/modenicheng/dsh-annotate/issues/54)) ([17f5470](https://github.com/modenicheng/dsh-annotate/commit/17f54700ccf14c303f35be24273de5547e4cb1c2))
+
+
+### CI
+
+* **release:** gate the draft build on an explicit input, not event_name ([d4cddd5](https://github.com/modenicheng/dsh-annotate/commit/d4cddd5f1d3e72662a5d203902ba520649f6949d))
+
 ## [1.0.0](https://github.com/modenicheng/dsh-annotate/compare/v0.1.4...v1.0.0) (2026-11-21)
 
 First public release. Beyond the commit log:
