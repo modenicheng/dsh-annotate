@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.1](https://github.com/modenicheng/dsh-annotate/compare/v1.1.0...v1.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **extension:** restore native text editing in annotation comments ([48b7335](https://github.com/modenicheng/dsh-annotate/commit/48b7335ba098ae0cca9d80c0b6367d80c3433716))
+* **extension:** restore native text editing in annotation comments ([30eb9bd](https://github.com/modenicheng/dsh-annotate/commit/30eb9bd1722216161b1638efb72e3c965d581239))
+
+
+### Internal
+
+* **release:** promote the annotation editor hotfix to main ([fba5c9a](https://github.com/modenicheng/dsh-annotate/commit/fba5c9a2b4eed1971c4d5d9ba7007e526129fbad))
+
 ## [1.1.0](https://github.com/modenicheng/dsh-annotate/compare/v1.0.0...v1.1.0) (2026-12-13)
 
 **DSH Desktop support.** The plugin can now annotate DSH Desktop's host window (`dsh-app://`) and the pages in its sidebar `<webview>` without the browser extension. `<webview>` submissions carry a cropped screenshot; host-window submissions carry DOM, text, and anchor context only, because DSH's preload exposes no host-window screenshot API. This needs a DSH Desktop build that serves `dsh-app://` and exposes `connection.authentication` (verified on 0.2.1-rc.2 / Electron 44). `PROTOCOL_VERSION` stays at 1; regular Firefox / Zen / Chromium extension flows and `dsh web` sessions are unchanged.
