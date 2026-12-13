@@ -1921,8 +1921,7 @@
   }
 
   function onKeyDown(event) {
-    if (!event || event.repeat) return
-    if (claimTypingKey(event)) return
+    if (!event || claimTypingKey(event) || event.repeat) return
     if (isShortcutEvent(event)) {
       event.preventDefault()
       event.stopPropagation()
@@ -1981,25 +1980,13 @@
    */
   const TYPING_KEYS = new Set(['Escape', 'Enter', 'Tab'])
 
-  /**
-   * A key pressed inside our annotation UI belongs to that UI alone. This runs
-   * in the window capture phase, so it sees the key first; a page that binds
-   * arrows or Space (carousels, galleries, video players) would otherwise
-   * cancel the textarea's default action while the event is still on its way to
-   * the target, and neither would the caret move nor a space type. Stopping the
-   * event here keeps it from the page entirely: a page can also listen in the
-   * document capture phase, which runs before the target, so both propagation
-   * and the default action are cancelled. Esc/Enter/Tab fall through untouched
-   * to the handlers that already own them.
-   */
   function claimTypingKey(event) {
-    // Call this at the top of the key handlers: `state` is a plain object and
-    // the code may be evaluated before the other content scripts exist.
     if (!state.uiMounted) return false
     if (!isOwnNode(event.target)) return false
     if (TYPING_KEYS.has(event.key)) return false
-    event.preventDefault()
-    event.stopPropagation()
+    // Block page shortcuts, including later capture listeners on window, but
+    // leave the browser's default action intact: it performs the actual edit.
+    event.stopImmediatePropagation()
     return true
   }
 
