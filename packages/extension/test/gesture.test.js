@@ -388,15 +388,23 @@ async function bootContentScript() {
       shiftKey: false,
       defaultPrevented: false,
       propagationStopped: false,
+      immediatePropagationStopped: false,
       preventDefault() {
         this.defaultPrevented = true
       },
       stopPropagation() {
         this.propagationStopped = true
       },
+      stopImmediatePropagation() {
+        this.stopPropagation()
+        this.immediatePropagationStopped = true
+      },
       ...fields,
     }
-    for (const listener of listeners.get(type) || []) listener(event)
+    for (const listener of listeners.get(type) || []) {
+      listener(event)
+      if (event.immediatePropagationStopped) break
+    }
     return event
   }
 
@@ -1072,21 +1080,28 @@ test('exit after sending leaves the mode only when the preference is on', async 
   assert.equal(harness.ui.calls.hud.at(-1)?.visible, false, 'with the preference on, the ack leaves the mode')
 })
 
-test('a key typed in the composer stays with the composer, not the page', async () => {
+test('composer keys keep native text editing without triggering page shortcuts', async () => {
   const harness = await bootContentScript()
   harness.ownNodes(true)
+  harness.ui.composerOpen = true
 
-  // A page that binds arrows and Space (carousel, gallery, video player) reads
-  // the keydown from a capture listener of its own; by the time it cancels the
-  // default the event is still on its way to the textarea, so the caret would
-  // stop moving and spaces would stop typing. The gesture layer claims the
-  // key before that, for both halves of the press.
-  for (const key of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'PageDown', 'a']) {
-    const down = harness.fire('keydown', { key, target: harness.ourNode })
-    assert.equal(down.propagationStopped, true, `${key} never reaches the page`)
-    assert.equal(down.defaultPrevented, true, `${key} cannot be cancelled out from under the textarea`)
-    const up = harness.fire('keyup', { key, target: harness.ourNode })
-    assert.equal(up.propagationStopped, true, `${key}'s release never reaches the page either`)
+  const keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'PageDown', 'a']
+  for (const fields of [
+    { key: 'Backspace' },
+    { key: 'Delete' },
+    ...keys.map((key) => ({ key })),
+    { key: 'a', ctrlKey: true },
+    { key: 'a', metaKey: true },
+    { key: 'z', ctrlKey: true },
+    { key: 'ArrowRight', shiftKey: true },
+    { key: 'Backspace', repeat: true },
+  ]) {
+    for (const type of ['keydown', 'keyup']) {
+      const event = harness.fire(type, { target: harness.ourNode, ...fields })
+      const label = `${type} ${JSON.stringify(fields)}`
+      assert.equal(event.immediatePropagationStopped, true, `${label} skips later window shortcuts`)
+      assert.equal(event.defaultPrevented, false, `${label} keeps the browser's default action`)
+    }
   }
 })
 
