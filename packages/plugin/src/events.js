@@ -167,7 +167,7 @@ export function createEventStream({ logger, heartbeatMs = HEARTBEAT_MS, maxClien
  * Serve the event stream to the page this Host serves.
  *
  * The gate is the shared page gate, exactly like the queue and focus routes:
- * `ctx.connection.requestRejection` where the host provides it (Host/Origin
+ * `ctx.connection.admit` where the host provides it (Host/Origin
  * fence plus the browser session the page holds), the same-origin header
  * otherwise. The extension's bridge token has no business in it (D12).
  *

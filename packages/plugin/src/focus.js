@@ -137,9 +137,8 @@ export function focusedSession(store, now = Date.now()) {
 /**
  * Serve the focus report to the page this Host serves.
  *
- * Like the queue, the gate is the shared page gate — `ctx.connection.
- * requestRejection` where the host provides it, the browser's own same-origin
- * header otherwise.
+ * Like the queue, the gate is the shared page gate — `ctx.connection.admit`
+ * where the host provides it, the browser's own same-origin header otherwise.
  *
  * @param {any} webServer
  * @param {object} options

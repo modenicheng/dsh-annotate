@@ -27,7 +27,7 @@ import { createProvisioner, registerProvisionRoutes } from './src/provision.js'
 import { registerPresentationRoutes } from './src/presentation.js'
 import { createMentionQueue, registerQueueRoutes } from './src/queue.js'
 import { createSessionCatalog, registerSessionsRoute } from './src/sessions.js'
-import { createPageGate } from './src/pagegate.js'
+import { createPageGate, hasConnectionFence } from './src/pagegate.js'
 import { createTools } from './src/tools.js'
 import { createDesktopPresence, registerWebviewRoutes } from './src/webview.js'
 import { LOCATE_HOST, describeAnchor, formatAnnoMention } from './src/protocol.js'
@@ -187,7 +187,9 @@ export async function apply(ctx, config = {}) {
         if (service !== 'connection') return ctx.get(service)
         if (connectionWithAuth !== undefined) return connectionWithAuth
         const raw = ctx.get('connection')
-        return typeof raw?.requestRejection === 'function' ? raw : undefined
+        // DSH 0.3 replaced requestRejection with admit; accept either so a
+        // host that lacks connection.authentication still gets the fence.
+        return hasConnectionFence(raw) ? raw : undefined
       },
       logger,
     })
