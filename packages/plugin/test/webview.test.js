@@ -94,8 +94,10 @@ function loadClientModule({
           loaded = mod.factory(() => ({ createElement: () => ({}) }))
         },
       },
-      getComputedStyle: () => ({
-        getPropertyValue: (name) => vars[name] || '',
+      // DSH defines its --dsw-alias-* palette on <body>; only that element
+      // reports the palette here, so a reader pointing at <html> gets nothing.
+      getComputedStyle: (element) => ({
+        getPropertyValue: (name) => (element === sandbox.document.body ? vars[name] || '' : ''),
       }),
     },
     document: {
@@ -531,7 +533,7 @@ test('captureWebviewTargetImage captures PNG base64 via webview.capturePage and 
   assert.equal(failed, null)
 })
 
-test('client isDshDesktopHost only matches dsh-app:// and readHostThemeTokens maps --dsw-* and charcoal fallback', async () => {
+test('client isDshDesktopHost only matches dsh-app:// and readHostThemeTokens maps body --dsw-* tokens and charcoal fallback', async () => {
   const desktop = await loadClientModule({ protocol: 'dsh-app:', userAgent: 'Mozilla/5.0' })
   assert.equal(desktop.isDshDesktopHost(), true)
   // On DSH Desktop without --dsw-* tokens, falls back to DSH neutral charcoal.
