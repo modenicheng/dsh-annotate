@@ -136,8 +136,8 @@ export function createMentionQueue({ dir, logger, file = 'pending-mentions.json'
  *
  * The page is a different trust anchor from the extension, and handing it the
  * extension's bridge token would be worse than the route. What gates it is the
- * shared page gate — `ctx.connection.requestRejection` where the host provides
- * it, the browser's own same-origin header otherwise. A cross-site request
+ * shared page gate — `ctx.connection.admit` where the host provides it, the
+ * browser's own same-origin header otherwise. A cross-site request
  * cannot claim to be the page, and a rebound one cannot claim its Host.
  *
  * @param {any} webServer

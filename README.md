@@ -37,8 +37,8 @@ What the extension reads and what is stored where is the privacy policy:
 
 | You need | Why |
 |---|---|
-| DSH 0.2 or newer, with the Web profile (`dsh web`) or the Desktop app | The plugin attaches to the DSH host's webserver; the extension connects to it there. |
-| Node.js 22 or newer | DSH runs on Node. Nothing in this project is built or compiled on your machine. |
+| DSH 0.2 or newer, with the Web profile (`dsh web`) or the Desktop app (Web profile verified on 0.2.2-rc.5 and 0.3.0-rc.2) | The plugin attaches to the DSH host's webserver; the extension connects to it there. |
+| Node.js 22 or newer (DSH 0.3.0 itself requires Node.js 24.22.3+ or 26.13.1+) | DSH runs on Node. Nothing in this project is built or compiled on your machine. |
 | Firefox 128+, Zen, or a Chromium browser (Chrome, Edge 88+, Brave, Vivaldi, Opera, Arc) | For the browser half. Firefox is the fully tested setup; Zen, the Chromium build, and the DSH Desktop app are supported but have had less end-to-end testing. |
 | Both halves on the same machine | The extension connects to `127.0.0.1` only — it cannot reach a DSH instance on another computer. |
 

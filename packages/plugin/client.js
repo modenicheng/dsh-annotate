@@ -996,7 +996,10 @@ window.__ModuleLoader__.load({
       if (typeof window.getComputedStyle !== 'function' || !document.documentElement) {
         return isDshDesktopHost() ? { ...DSH_CHARCOAL_FALLBACK } : {}
       }
-      const style = window.getComputedStyle(document.documentElement)
+      // DSH defines its `--dsw-alias-*` palette on <body>, not <html>: reading
+      // the root only finds inherited font tokens and forces the dark fallback
+      // in the Desktop host regardless of the active theme.
+      const style = window.getComputedStyle(document.body ?? document.documentElement)
       const pick = (...names) => {
         for (const name of names) {
           const val = style.getPropertyValue(name)?.trim()

@@ -149,9 +149,9 @@ function rectOf(value) {
  * Serve one annotation, and its crop, to the page this Host serves.
  *
  * The shared page gate, like the queue and the focus report — `ctx.connection.
- * requestRejection` where the host provides it, the same-origin header
- * otherwise: the GUI is the page the Host serves, and what the user marked is
- * not a cross-site resource.
+ * admit` where the host provides it, the same-origin header otherwise: the GUI
+ * is the page the Host serves, and what the user marked is not a cross-site
+ * resource.
  *
  * @param {any} webServer
  * @param {object} options
