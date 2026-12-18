@@ -37,7 +37,7 @@ What the extension reads and what is stored where is the privacy policy:
 
 | You need | Why |
 |---|---|
-| DSH 0.2 or newer, with the Web profile (`dsh web`) or the Desktop app (Web profile verified on 0.2.2-rc.5 and 0.3.0-rc.2) | The plugin attaches to the DSH host's webserver; the extension connects to it there. |
+| DSH 0.2 or newer, with the Web profile (`dsh web`) or the Desktop app (Web profile verified on 0.2.2-rc.5 and 0.3.0-rc.4, including requests that carry the extension's Origin) | The plugin attaches to the DSH host's webserver; the extension connects to it there. |
 | Node.js 22 or newer (DSH 0.3.0 itself requires Node.js 24.22.3+ or 26.13.1+) | DSH runs on Node. Nothing in this project is built or compiled on your machine. |
 | Firefox 128+, Zen, or a Chromium browser (Chrome, Edge 88+, Brave, Vivaldi, Opera, Arc) | For the browser half. Firefox is the fully tested setup; Zen, the Chromium build, and the DSH Desktop app are supported but have had less end-to-end testing. |
 | Both halves on the same machine | The extension connects to `127.0.0.1` only — it cannot reach a DSH instance on another computer. |
@@ -302,7 +302,13 @@ by design:
   protocol window and counts — never annotation content.
 - **The web UI routes sit behind DSH's own protections** (Host/Origin checks
   and the browser session the page already holds). The token is never in
-  them: the web page is a different trust anchor from the extension.
+  them: the web page is a different trust anchor from the extension. DSH 0.3
+  runs that same Host/Origin fence in front of every route, anonymous ones
+  included, and it refuses the extension's `moz-extension://` /
+  `chrome-extension://` Origin; the plugin registers ahead of it for the
+  extension-facing routes (`/ext/anno`, health, sessions, session-create,
+  dirs) so the token stays their only admission check, and leaves the web UI
+  routes to the fence.
 - **DSH Desktop `<webview>` isolation.** When running inside DSH Desktop
   (`dsh-app:`), the plugin serves a pre-generated content bundle at
   `/ext/anno/webview/bundle.js` and mediates RPCs at `/ext/anno/webview/rpc`.

@@ -10,7 +10,8 @@
  * `$DSH_HOME/ext-bridge-token`, and nothing here reads or copies it: an origin
  * is already visible to any local process through `netstat`, while the token is
  * the only admission check, so a second copy of it in JSON would be pure
- * liability.
+ * liability. (DSH 0.3 adds its own Origin fence in front of the routes;
+ * `extgate.js` lets the extension past it, so the token stays the only check.)
  *
  * The record is a snapshot, never authority. Whatever it says is verified
  * against `/ext/anno/health` and the `hello` handshake before it is trusted,
