@@ -24,6 +24,7 @@
 
 import { mkdir } from 'node:fs/promises'
 
+import { readJsonBody } from './body.js'
 import { LIMITS, SESSION_CREATE_PATH, validateSessionCreateRequest } from './protocol.js'
 
 /** The Client picks its workspace rows per open; a second of staleness is invisible. */
@@ -260,7 +261,7 @@ export function registerProvisionRoutes(webServer, { provisioner, token, matches
         return
       }
 
-      readJson(request)
+      readJsonBody(request, LIMITS.createBodyChars)
         .then(async (body) => {
           const errors = validateSessionCreateRequest(body)
           if (errors.length > 0) {
@@ -273,6 +274,7 @@ export function registerProvisionRoutes(webServer, { provisioner, token, matches
         .catch((error) => {
           // A Host service refusing the operation is the expected failure
           // (missing registry, unusable path); answer it, do not log it twice.
+          // An oversized body lands here too and keeps this route's own 500.
           send(500, { ok: false, error: 'create', message: messageOf(error) }, request, response)
         })
     },
@@ -286,31 +288,6 @@ function presentedToken(request) {
   const custom = request.headers?.['x-anno-token']
   if (typeof custom === 'string' && custom !== '') return custom
   return ''
-}
-
-/** @param {any} request */
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    const chunks = []
-    request.on('data', (chunk) => {
-      size += chunk.length
-      if (size > LIMITS.createBodyChars) {
-        reject(new Error('body too large'))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch (error) {
-        reject(error)
-      }
-    })
-    request.on('error', reject)
-  })
 }
 
 /** @param {unknown} error */

@@ -13,6 +13,7 @@
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { readJsonBody } from './body.js'
 import { QUEUE_ACK_PATH, QUEUE_PATH } from './protocol.js'
 
 /** A queue is a hand-off, not a backlog: an unsent pile helps nobody. */
@@ -206,7 +207,7 @@ export function registerQueueRoutes(
         send(405, { ok: false, error: 'method' })
         return
       }
-      readJson(request)
+      readJsonBody(request, MAX_BODY_BYTES)
         .then(async (body) => {
           const ids = Array.isArray(body?.ids) ? body.ids.filter((id) => typeof id === 'string') : []
           if (ids.length === 0) {
@@ -216,7 +217,7 @@ export function registerQueueRoutes(
           send(200, { ok: true, removed: await queue.ack(ids) })
         })
         .catch((error) => {
-          send(400, { ok: false, error: 'body', message: messageOf(error) })
+          send(error?.code === 'too-large' ? 413 : 400, { ok: false, error: 'body', message: messageOf(error) })
         })
     },
   })
@@ -245,31 +246,6 @@ function sameOrigin(request) {
  */
 function headerGate(request) {
   return sameOrigin(request) ? undefined : 403
-}
-
-/** @param {any} request */
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    const chunks = []
-    request.on('data', (chunk) => {
-      size += chunk.length
-      if (size > MAX_BODY_BYTES) {
-        reject(new Error('body too large'))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch (error) {
-        reject(error)
-      }
-    })
-    request.on('error', reject)
-  })
 }
 
 /** @param {QueuedMention} entry */

@@ -108,6 +108,11 @@ test('the focus route accepts the page and refuses everything else', async (t) =
   assert.equal(focusedSession(store), 'session-b')
   assert.equal((await call(handler, FOCUS_PATH, { headers: page, body: '{}', method: 'POST' })).status, 400)
   assert.equal((await call(handler, FOCUS_PATH, { headers: page, method: 'PUT' })).status, 405)
+  // A report over the size budget is answered, not reset.
+  assert.equal(
+    (await call(handler, FOCUS_PATH, { headers: page, body: 'x'.repeat(2_000), method: 'POST' })).status,
+    413,
+  )
 
   dispose()
   assert.equal(handler, undefined)
