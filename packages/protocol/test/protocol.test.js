@@ -10,7 +10,10 @@ import {
   describeAnchor,
   encodeFrame,
   formatAnnoMention,
+  isInstanceId,
+  isRect,
   newAnnotationId,
+  newPickId,
   normalizeRecord,
   parseAnnoText,
   parseClientFrame,
@@ -18,6 +21,7 @@ import {
   protocolCompatibleWith,
   protocolInRange,
   sameDocument,
+  truncate,
   validateDirsPath,
   validateRecord,
   validateSessionCreateRequest,
@@ -312,6 +316,178 @@ test('anchor text is bounded on the wire, and the bounds admit what the overlay 
   )
 })
 
+test('every client frame type parses with a valid payload and refuses its own malformations', () => {
+  // hello: the token is the admission check, the version a number the bridge
+  // then checks against its window.
+  assert.equal(parseClientFrame({ t: 'hello', token: 't', version: PROTOCOL_VERSION }).ok, true)
+  assert.equal(parseClientFrame({ t: 'hello', token: 't', version: '1' }).ok, false)
+  assert.equal(parseClientFrame({ t: 'hello', version: PROTOCOL_VERSION }).ok, false)
+
+  // ping carries nothing; the reqId bound is shared by every frame type.
+  assert.equal(parseClientFrame({ t: 'ping' }).ok, true)
+  assert.equal(parseClientFrame({ t: 'ping', reqId: 'r'.repeat(120) }).ok, true)
+  assert.equal(parseClientFrame({ t: 'ping', reqId: 'r'.repeat(121) }).ok, false, 'reqId over 120')
+  assert.equal(parseClientFrame({ t: 'hello', token: 't', version: 1, reqId: 42 }).ok, false)
+  assert.equal(parseClientFrame({ t: 'anno.query', reqId: 42 }).ok, false)
+
+  // anno.query: an absent or empty url asks for everything, a state filters.
+  assert.equal(parseClientFrame({ t: 'anno.query' }).ok, true)
+  assert.equal(parseClientFrame({ t: 'anno.query', url: '' }).ok, true)
+  assert.equal(parseClientFrame({ t: 'anno.query', url: 'https://example.com/pricing?tab=1#plans' }).ok, true)
+  assert.equal(parseClientFrame({ t: 'anno.query', url: 'u'.repeat(LIMITS.urlChars) }).ok, true)
+  assert.equal(
+    parseClientFrame({ t: 'anno.query', url: 'u'.repeat(LIMITS.urlChars + 1) }).ok,
+    false,
+    'url over its bound',
+  )
+  assert.equal(parseClientFrame({ t: 'anno.query', url: 42 }).ok, false)
+  for (const state of ['open', 'resolved', 'wont_fix', 'all']) {
+    assert.equal(parseClientFrame({ t: 'anno.query', state }).ok, true, state)
+  }
+  assert.equal(parseClientFrame({ t: 'anno.query', state: 'deleted' }).ok, false)
+
+  // anno.create: a screenshot is non-empty and within the per-image cap.
+  const atCap = 'A'.repeat(LIMITS.imageBase64Chars)
+  assert.equal(parseClientFrame({ t: 'anno.create', record: record(), targetImageB64: atCap }).ok, true)
+  assert.equal(parseClientFrame({ t: 'anno.create', record: record(), viewportImageB64: atCap }).ok, true)
+  assert.equal(
+    parseClientFrame({ t: 'anno.create', record: record(), targetImageB64: `${atCap}A` }).ok,
+    false,
+    'one character over the cap',
+  )
+  assert.equal(parseClientFrame({ t: 'anno.create', record: record(), viewportImageB64: '' }).ok, false)
+  assert.equal(parseClientFrame({ t: 'anno.create', record: record(), viewportImageB64: 42 }).ok, false)
+
+  // pick.result: a picked record is a record; a refusal carries a short reason.
+  assert.equal(parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef', ok: true, record: record() }).ok, true)
+  assert.equal(
+    parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef', ok: true, record: { ...record(), comment: '' } }).ok,
+    true,
+  )
+  assert.equal(
+    parseClientFrame({
+      t: 'pick.result',
+      pickId: 'pk-abcdef',
+      ok: true,
+      record: record({ comment: 'c'.repeat(LIMITS.commentChars + 1) }),
+    }).ok,
+    false,
+  )
+  assert.equal(parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef', ok: false }).ok, true, 'no reason needed')
+  assert.equal(parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef', ok: false, reason: 'r'.repeat(400) }).ok, true)
+  assert.equal(
+    parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef', ok: false, reason: 'r'.repeat(401) }).ok,
+    false,
+    'reason over 400',
+  )
+  assert.equal(parseClientFrame({ t: 'pick.result', ok: false }).ok, false, 'pickId is required')
+  assert.equal(parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef' }).ok, false, 'ok is required')
+  assert.equal(parseClientFrame({ t: 'pick.result', pickId: 'pk-abcdef', ok: 'yes' }).ok, false)
+
+  // anno.mutate: the note is optional but bounded.
+  assert.equal(parseClientFrame({ t: 'anno.mutate', id: record().id, action: 'resolve' }).ok, true)
+  assert.equal(
+    parseClientFrame({ t: 'anno.mutate', id: record().id, action: 'resolve', note: 'n'.repeat(LIMITS.noteChars) }).ok,
+    true,
+  )
+  assert.equal(
+    parseClientFrame({ t: 'anno.mutate', id: record().id, action: 'resolve', note: 'n'.repeat(LIMITS.noteChars + 1) })
+      .ok,
+    false,
+  )
+})
+
+test('frames arrive as text or as bytes, with the same budget', () => {
+  const bytes = (text) => new TextEncoder().encode(text)
+  assert.deepEqual(parseClientFrame(bytes(encodeFrame({ t: 'ping', reqId: 'bytes' }))), {
+    ok: true,
+    frame: { t: 'ping', reqId: 'bytes' },
+  })
+  assert.equal(parseServerFrame(bytes(encodeFrame({ t: 'pong' }))).ok, true)
+  assert.match(parseClientFrame(bytes('not json')).reason, /not valid JSON/)
+  assert.match(parseServerFrame(bytes('not json')).reason, /not valid JSON/)
+  // Invalid UTF-8 decodes to replacement characters, which is still not JSON.
+  assert.equal(parseClientFrame(new Uint8Array([0xff, 0xfe, 0xfd])).ok, false)
+  assert.match(parseClientFrame(bytes('x'.repeat(LIMITS.frameChars + 1))).reason, /size budget/)
+  assert.match(parseServerFrame(bytes('x'.repeat(LIMITS.frameChars + 1))).reason, /size budget/)
+  // A value that is neither text nor bytes is checked as an object.
+  assert.equal(parseClientFrame(42).ok, false)
+  assert.equal(parseClientFrame(null).ok, false)
+  assert.equal(parseClientFrame([{ t: 'ping' }]).ok, false)
+})
+
+test('record text bounds are inclusive at the limit, and title is cut rather than refused', () => {
+  const url = `https://example.com/${'p'.repeat(LIMITS.urlChars - 'https://example.com/'.length)}`
+  assert.deepEqual(
+    validateRecord(
+      record({
+        url,
+        comment: 'c'.repeat(LIMITS.commentChars),
+        routing: { source: 'user', label: 'l'.repeat(LIMITS.labelChars) },
+      }),
+    ),
+    [],
+  )
+  assert.match(validateRecord(record({ comment: 'c'.repeat(LIMITS.commentChars + 1) })).join(), /comment exceeds 20000/)
+  assert.match(validateRecord(record({ url: `${url}p` })).join(), /url exceeds 8192/)
+  assert.match(validateRecord(record({ url: '' })).join(), /non-empty/)
+  assert.match(
+    validateRecord(record({ routing: { source: 'user', label: 'l'.repeat(LIMITS.labelChars + 1) } })).join(),
+    /label/,
+  )
+  assert.match(validateRecord(record({ routing: { source: 'user', label: 42 } })).join(), /label/)
+  assert.match(validateRecord(record({ routing: { source: 'nobody' } })).join(), /routing\.source/)
+  assert.match(validateRecord(record({ routing: undefined })).join(), /routing must be an object/)
+  assert.match(validateRecord(record({ intent: 'noise' })).join(), /intent/)
+  assert.match(validateRecord(record({ state: 'deleted' })).join(), /state must be one of/)
+  assert.match(validateRecord(record({ createdAt: 'yesterday' })).join(), /createdAt/)
+  assert.match(validateRecord(record({ id: 'an-20261118-ABCDEF' })).join(), /record\.id/)
+  assert.match(validateRecord(null).join(), /must be an object/)
+  // The title is presentation, cut on the way in rather than refused.
+  assert.deepEqual(validateRecord(record({ title: 't'.repeat(5_000) })), [])
+  assert.equal(normalizeRecord(record({ title: 't'.repeat(5_000) })).title.length, LIMITS.titleChars)
+  assert.equal(
+    normalizeRecord(record({ comment: 'c'.repeat(LIMITS.commentChars + 1) })).comment.length,
+    LIMITS.commentChars,
+  )
+})
+
+test('small helpers behave at their edges', () => {
+  assert.equal(
+    newPickId(() => 0.5),
+    'pk-888888',
+  )
+  assert.equal(
+    newPickId(() => 0),
+    'pk-000000',
+  )
+  assert.match(
+    newPickId(() => 0.999),
+    /^pk-[0-9a-f]{6}$/,
+  )
+
+  assert.equal(truncate('abc', 3), 'abc')
+  assert.equal(truncate('abcd', 3), 'ab…', 'one character makes room for the ellipsis')
+  assert.equal(truncate(null, 3), '')
+  assert.equal(truncate(42, 5), '42')
+
+  assert.equal(isInstanceId('0123456789abcdef'), true)
+  for (const bad of ['0123456789ABCDEF', '0123456789abcde', '0123456789abcdef0', '', 42, null]) {
+    assert.equal(isInstanceId(bad), false, String(bad))
+  }
+
+  assert.equal(isRect({ x: 0, y: 0, w: 1, h: 1 }), true)
+  for (const bad of [
+    { x: 0, y: 0, w: 1 },
+    { x: 0, y: 0, w: 'a', h: 1 },
+    { x: NaN, y: 0, w: 1, h: 1 },
+    [0, 0, 1, 1],
+    null,
+  ]) {
+    assert.equal(isRect(bad), false, JSON.stringify(bad))
+  }
+})
+
 test('server frames are parsed symmetrically, and each payload has a shape', () => {
   // hello.ok: the extension reads `version` and `openCount`; D15 added the
   // window floor, so a host without it still parses.
@@ -370,7 +546,7 @@ test('server frames are parsed symmetrically, and each payload has a shape', () 
   assert.match(parseServerFrame('x'.repeat(LIMITS.frameChars + 1)).reason, /size budget/)
 })
 
-test('sameCommand identity ignores query and hash', () => {
+test('sameDocument identity ignores query and hash', () => {
   assert.equal(sameDocument({ url: 'https://a.com/x?1#h' }, 'https://a.com/x?2'), true)
   assert.equal(sameDocument({ url: 'https://a.com/x' }, 'https://a.com/y'), false)
   assert.equal(sameDocument({ url: 'about:blank' }, 'about:blank'), true)
