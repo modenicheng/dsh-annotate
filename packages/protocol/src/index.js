@@ -673,6 +673,14 @@ export function formatAnnoMention(reference) {
 }
 
 /**
+ * One pattern for both mention forms: `@[label](dsh-anno:id)` and the bare
+ * `dsh-anno:id` a paste leaves behind. Compiled once; `String.replace` with a
+ * global pattern starts every call from `lastIndex` 0, so sharing it is safe.
+ */
+const MENTION_PATTERN =
+  /@\[((?:\\.|[^\\\]\n])*)\]\((dsh-anno:([A-Za-z0-9_-]+))\)|(?<![(\w])(dsh-anno:([A-Za-z0-9_-]+))/gu
+
+/**
  * Extract annotation mentions from one text value.
  *
  * Malformed mentions are left exactly as written: a user discussing the syntax
@@ -685,8 +693,7 @@ export function formatAnnoMention(reference) {
 export function parseAnnoText(text) {
   const references = []
   const source = String(text ?? '')
-  const pattern = /@\[((?:\\.|[^\\\]\n])*)\]\((dsh-anno:([A-Za-z0-9_-]+))\)|(?<![(\w])(dsh-anno:([A-Za-z0-9_-]+))/gu
-  const rendered = source.replace(pattern, (match, rawLabel, _markdownUri, markdownId, _bareUri, bareId) => {
+  const rendered = source.replace(MENTION_PATTERN, (match, rawLabel, _markdownUri, markdownId, _bareUri, bareId) => {
     const id = markdownId ?? bareId
     /* istanbul ignore next -- the two-alternative regex always captures exactly one id. */
     if (id === undefined) return match
@@ -740,6 +747,20 @@ function optionalBase64(value) {
 }
 
 /**
+ * One decoder for every frame on the byte path: `decode()` without `stream`
+ * keeps no state between calls. Created on first use rather than at module
+ * scope, so the classic build can be evaluated where `TextDecoder` is absent
+ * (a content script only ever hands over text).
+ */
+let decoder = null
+
+/** @param {Uint8Array} bytes */
+function decodeUtf8(bytes) {
+  decoder ??= new TextDecoder()
+  return decoder.decode(bytes)
+}
+
+/**
  * Parse text (or an already-decoded value) into a client frame.
  * @param {string | Uint8Array | unknown} raw
  * @returns {{ ok: true, frame: Record<string, any> } | { ok: false, reason: string }}
@@ -747,7 +768,7 @@ function optionalBase64(value) {
 export function parseClientFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
-    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+    const text = typeof raw === 'string' ? raw : decodeUtf8(raw)
     if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)
@@ -837,7 +858,7 @@ export function parseClientFrame(raw) {
 export function parseServerFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
-    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+    const text = typeof raw === 'string' ? raw : decodeUtf8(raw)
     if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)

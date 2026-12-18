@@ -92,7 +92,7 @@ if (source !== undefined) {
   // P6: the client's mention chip matcher against the protocol's parser.
   const CLIENT_PATH = join(root, 'packages', 'plugin', 'client.js')
   const wireLiteral = /const WIRE = (\/.+\/)uy/.exec(normalize(await readFile(CLIENT_PATH, 'utf8')))?.[1]
-  const patternLiteral = /const pattern = (\/.+\/)gu/.exec(source)?.[1]
+  const patternLiteral = /const MENTION_PATTERN =\s*(\/.+\/)gu/.exec(source)?.[1]
   if (wireLiteral === undefined || patternLiteral === undefined) {
     problems.push('could not find the WIRE / mention-pattern literals (P6 check)')
   } else {

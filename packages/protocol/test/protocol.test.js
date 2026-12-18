@@ -598,6 +598,16 @@ test('mentions parse in order, and a bare URI counts too', () => {
   )
 })
 
+test('the shared mention pattern carries no state between calls', () => {
+  // One global regex serves every call; `replace` starts each from
+  // `lastIndex` 0, so a match in one text must not shift the scan of the next.
+  const text = 'see @[a](dsh-anno:an-1) and dsh-anno:an-2'
+  const first = parseAnnoText(text)
+  assert.deepEqual(parseAnnoText(text), first)
+  assert.deepEqual(parseAnnoText('no mentions here'), { text: 'no mentions here', references: [] })
+  assert.deepEqual(parseAnnoText(text), first)
+})
+
 // ── session-create requests ─────────────────────────────────────────────────
 
 test('session-create bodies accept each workspace mode', () => {
