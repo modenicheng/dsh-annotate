@@ -573,6 +573,8 @@ export function createBridge({
   return {
     attach,
     broadcast,
+    /** `broadcast` for one record change: the same fan-out, with the host-only fields stripped. */
+    broadcastEvent,
     createRecord,
     queryRecords,
     mutateRecord,
