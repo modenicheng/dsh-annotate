@@ -32,7 +32,7 @@ dsh-marker 让你指着网页的一部分，把它连同裁剪截图和页面信
 
 | 需要 | 为什么 |
 |---|---|
-| DSH 0.2 及以上，并且运行 Web profile（`dsh web`）或 Desktop 应用（Web profile 已在 0.2.2-rc.5 与 0.3.0-rc.2 上验证） | 插件挂在 DSH 宿主的网页服务器上，扩展连的就是它。 |
+| DSH 0.2 及以上，并且运行 Web profile（`dsh web`）或 Desktop 应用（Web profile 已在 0.2.2-rc.5 与 0.3.0-rc.4 上验证，含带扩展 Origin 的请求） | 插件挂在 DSH 宿主的网页服务器上，扩展连的就是它。 |
 | Node.js 22 及以上（DSH 0.3.0 自身要求 Node.js 24.22.3+ 或 26.13.1+） | DSH 跑在 Node 上。本产品不在你机器上编译任何东西。 |
 | Firefox 128+、Zen，或 Chromium 内核浏览器（Chrome、Edge 88+、Brave、Vivaldi、Opera、Arc） | 装浏览器这一半。Firefox 是完整测试过的组合；Zen、Chromium 版和 DSH Desktop 可用，但端到端测试较少。 |
 | 两个部分装在同一台机器 | 扩展只连 `127.0.0.1`，够不着另一台电脑上的 DSH。 |
@@ -272,7 +272,11 @@ bundler、没有依赖。把它的 `manifest.json` 按上面的方法临时加�
   端点是 `/ext/anno/health`，只报告协议窗口和计数——永不含标注内容。
 - **网页端路由在 DSH 自身的防护后面**（Host/Origin 检查加页面已持有的
   浏览器会话）。token 从不出现在这些路由里：网页与扩展是不同的信任边
-  界。
+  界。DSH 0.3 把同一道 Host/Origin 篱笆放到每条路由前面（匿名路由也
+  不例外），而它会拒绝扩展的 `moz-extension://` / `chrome-extension://`
+  Origin；插件为扩展直连的路由（`/ext/anno`、health、sessions、
+  session-create、dirs）抢在篱笆之前放行，token 仍是它们唯一的准入凭
+  证，网页端路由则继续留给篱笆。
 - **协议版本按窗口协商**，不是精确匹配一个数：宿主接受
   `MIN_PROTOCOL ≤ version ≤ PROTOCOL_VERSION`（目前两者都是 1），这样
   线上格式变更时不会一次性断开所有已安装的扩展。不匹配时会同时报出两
