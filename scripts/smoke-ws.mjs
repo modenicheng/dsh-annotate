@@ -13,6 +13,7 @@
  * about to use, creates a real annotation (with a 1x1 PNG crop), queries it
  * back, resolves it, and replays it to prove idempotency. One of the records it
  * creates carries no comment, which must survive the round trip unchanged.
+ * Both records are deleted again at the end, so a run leaves no trace.
  * Every check prints a line; the exit code is non-zero when any check fails.
  */
 
@@ -20,9 +21,10 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { HEALTH_PATH, PROTOCOL_VERSION, TOKEN_FILE, newAnnotationId } from '../packages/protocol/src/index.js'
+
 const url = process.argv[2] ?? 'ws://127.0.0.1:3080/ext/anno'
-const tokenPath =
-  process.env.DSH_ANNO_TOKEN_FILE ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'ext-bridge-token')
+const tokenPath = process.env.DSH_ANNO_TOKEN_FILE ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), TOKEN_FILE)
 
 /** A 1x1 transparent PNG: enough to prove the attachment path end to end. */
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -34,12 +36,9 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail === '' ? '' : ` — ${detail}`}`)
 }
 
-function annotationId() {
-  const now = new Date()
-  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
-  const tail = Math.random().toString(16).slice(2, 8).padEnd(6, '0')
-  return `an-${stamp}-${tail}`
-}
+// Say where the run is aimed before anything is sent, so a pasted terminal
+// shows which host the lines below are about.
+console.log(`smoke target: ${url}`)
 
 let token
 try {
@@ -55,7 +54,7 @@ try {
 const healthUrl = (() => {
   const parsed = new URL(url)
   parsed.protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
-  parsed.pathname = '/ext/anno/health'
+  parsed.pathname = HEALTH_PATH
   parsed.search = ''
   return parsed.href
 })()
@@ -77,7 +76,7 @@ if (health !== undefined) {
   )
 }
 
-const id = annotationId()
+const id = newAnnotationId()
 const record = {
   id,
   url: 'https://example.com/smoke?run=1',
@@ -134,7 +133,7 @@ await new Promise((resolve, reject) => {
 })
 check('socket connected', true, url)
 
-socket.send(JSON.stringify({ t: 'hello', token, version: 1, clientId: 'smoke-script' }))
+socket.send(JSON.stringify({ t: 'hello', token, version: PROTOCOL_VERSION, clientId: 'smoke-script' }))
 const hello = await waitFor((frame) => frame.t === 'hello.ok').catch(() => undefined)
 check('handshake accepted', hello !== undefined, hello === undefined ? 'no hello.ok' : `protocol ${hello.version}`)
 if (hello === undefined) process.exit(1)
@@ -170,7 +169,7 @@ check('replayed id is idempotent', replay?.id === id && replay?.seq === resolved
 
 // An annotation with no comment is a first-class record (D10): the mark alone is
 // the payload, so the host must store it rather than treat it as incomplete.
-const bareId = annotationId()
+const bareId = newAnnotationId()
 const bare = { ...record, id: bareId, comment: '' }
 socket.send(JSON.stringify({ t: 'anno.create', reqId: 'bare', record: bare }))
 const bareAck = await waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'bare').catch(() => undefined)
@@ -197,7 +196,31 @@ check(
   String(bareResolved?.state),
 )
 
+// Leave the host as it was found: both records this run created go away
+// through the same mutate path the overlay uses.
+for (const [reqId, createdId] of [
+  ['cleanup', id],
+  ['cleanup-bare', bareId],
+]) {
+  socket.send(JSON.stringify({ t: 'anno.mutate', reqId, id: createdId, action: 'delete' }))
+  const removed = await waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === reqId).catch(() => undefined)
+  check(`annotation ${createdId} deleted`, removed?.state === 'deleted', String(removed?.state))
+}
+
 socket.close()
+// Let the close handshake finish (bounded) before the process ends: on Windows,
+// exiting with the socket's handles still closing trips a libuv assertion.
+await new Promise((resolve) => {
+  const timer = setTimeout(resolve, 2_000)
+  socket.addEventListener(
+    'close',
+    () => {
+      clearTimeout(timer)
+      resolve()
+    },
+    { once: true },
+  )
+})
 const failed = checks.filter((item) => !item.ok)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)
-process.exit(failed.length === 0 ? 0 : 1)
+process.exitCode = failed.length === 0 ? 0 : 1
