@@ -139,7 +139,12 @@ export function createBridge({
       connection.isAlive = true
     })
     connection.on('message', (data) => {
-      void onMessage(client, data.toString())
+      // The per-request guard below answers a store failure on the socket. This
+      // is the net under it: DSH exits the whole host on an unhandled rejection,
+      // so nothing a frame triggers may be left to reject into the void.
+      onMessage(client, data.toString()).catch((error) => {
+        log.warn(`annotations: message handler failed: ${describeError(error)}`)
+      })
     })
     connection.on('close', () => {
       clearTimeout(client.helloDeadline)
@@ -209,19 +214,38 @@ export function createBridge({
         send(client, { t: 'pong' })
         return
       case 'anno.create':
-        await onCreate(client, frame)
+        await guarded(client, frame, onCreate)
         return
       case 'anno.query':
-        await onQuery(client, frame)
+        await guarded(client, frame, onQuery)
         return
       case 'anno.mutate':
-        await onMutate(client, frame)
+        await guarded(client, frame, onMutate)
         return
       case 'pick.result':
         onPickResult(frame)
         return
       default:
         reject(client, `unhandled frame ${frame.t}`)
+    }
+  }
+
+  /**
+   * Run one store-backed request so that its failure is answered, not thrown.
+   * A write can reject for reasons the host cannot fix (full disk, a file some
+   * editor or scanner holds open), and the extension keeps the annotation in
+   * its outbox until it is acked — so the honest answer is an error frame that
+   * names the request, after which the socket and the host carry on.
+   * @param {any} client
+   * @param {any} frame
+   * @param {(client: any, frame: any) => Promise<void>} handler
+   */
+  async function guarded(client, frame, handler) {
+    try {
+      await handler(client, frame)
+    } catch (error) {
+      log.warn(`annotations: ${frame.t} failed for ${client.clientId || '(anon)'}: ${describeError(error)}`)
+      send(client, { t: 'error', code: 'store', message: describeError(error), reqId: frame.reqId })
     }
   }
 

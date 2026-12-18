@@ -117,7 +117,12 @@ export class AnnotationStore {
    */
   async #write(event) {
     const full = { ...event, ts: new Date().toISOString(), seq: this.seq + 1 }
-    await appendFile(this.file, `${JSON.stringify(full)}\n`, 'utf8')
+    // The leading newline separates this event from whatever precedes it. An
+    // append that fails half way (ENOSPC flushes part of its buffer first) or a
+    // hard kill leaves a line without its terminator, and the next event would
+    // otherwise be fused into that torn line — and lost with it on reload, since
+    // `load()` skips what it cannot parse. Blank lines are never counted.
+    await appendFile(this.file, `\n${JSON.stringify(full)}\n`, 'utf8')
     this.seq = full.seq
     this.lines += 1
     this.#apply(full)

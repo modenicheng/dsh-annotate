@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { createServer as createSecureServer, request as httpsRequest } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -577,6 +577,62 @@ test('anno.mutate resolve and delete update the store and broadcast the change',
   assert.equal(host.store.get('an-20261118-aaaaaa'), undefined)
   const deleteAck = await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'm2')
   assert.equal(deleteAck.state, 'deleted')
+})
+
+test('a failed store write is answered as an error frame, never as an unhandled rejection', async (t) => {
+  const host = await openHost(t, 'store-write-fails')
+  await host.store.put(record('aaaaaa'))
+  // Replace the log with a directory so every append rejects with EISDIR — the
+  // same rejection a full disk or a file locked by another process produces.
+  await rm(host.store.file, { force: true })
+  await mkdir(host.store.file)
+  /** @type {unknown[]} */
+  const rejections = []
+  const onRejection = (reason) => rejections.push(reason)
+  // DSH exits the process on an unhandled rejection; collecting them here is
+  // what lets the assertion below prove none escaped.
+  process.on('unhandledRejection', onRejection)
+  t.after(() => {
+    process.off('unhandledRejection', onRejection)
+    return rm(host.store.file, { recursive: true, force: true })
+  })
+
+  const alice = await host.client()
+  const bob = await host.client()
+  await authenticate(alice)
+  await authenticate(bob)
+
+  alice.send({ t: 'anno.create', reqId: 'c1', record: record('bbbbbb') })
+  const createError = await alice.waitFor((frame) => frame.t === 'error' && frame.reqId === 'c1')
+  assert.equal(createError.code, 'store')
+  assert.match(createError.message, /EISDIR/)
+  await bob.expectNone((frame) => frame.t === 'anno.event')
+  assert.equal(host.store.get('an-20261118-bbbbbb'), undefined, 'a failed write never reaches memory')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm1', id: 'an-20261118-aaaaaa', action: 'resolve', note: 'x' })
+  const patchError = await alice.waitFor((frame) => frame.t === 'error' && frame.reqId === 'm1')
+  assert.equal(patchError.code, 'store')
+  assert.equal(host.store.get('an-20261118-aaaaaa')?.state, 'open', 'the in-memory record is untouched')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm2', id: 'an-20261118-aaaaaa', action: 'delete' })
+  const deleteError = await alice.waitFor((frame) => frame.t === 'error' && frame.reqId === 'm2')
+  assert.equal(deleteError.code, 'store')
+  assert.equal(host.store.get('an-20261118-aaaaaa')?.state, 'open')
+
+  // Both sockets stay up: the other client is served and the failing one still
+  // exchanges frames.
+  bob.send({ t: 'anno.query', reqId: 'q1', url: 'https://example.com/docs' })
+  const reply = await bob.waitFor((frame) => frame.t === 'anno.query.ok' && frame.reqId === 'q1')
+  assert.deepEqual(
+    reply.records.map((item) => item.id),
+    ['an-20261118-aaaaaa'],
+  )
+  alice.send({ t: 'ping' })
+  await alice.waitFor((frame) => frame.t === 'pong')
+
+  // A rejection surfaces once the microtask queue drains, so yield once more.
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(rejections, [], 'no rejection may escape the message handler')
 })
 
 test('anno.mutate refuses an unknown action instead of writing a no-op patch', async (t) => {

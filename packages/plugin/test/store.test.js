@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -73,6 +73,26 @@ test('a torn trailing line does not lose earlier events', async () => {
   )
   const reloaded = await new AnnotationStore({ dir, logger: silent }).load()
   assert.equal(reloaded.size, 1)
+})
+
+test('an append after a torn write stays a line of its own', async () => {
+  const dir = join(root, 'torn-then-append')
+  const store = await new AnnotationStore({ dir, logger: silent }).load()
+  await store.put(record('ab12cd'))
+  // A failed or interrupted append leaves no trailing newline (ENOSPC can
+  // flush part of the buffer before it rejects; a hard kill can land anywhere).
+  await appendFile(join(dir, 'queue.jsonl'), '{"op":"put","id":', 'utf8')
+  await store.put(record('ef3456'))
+
+  const reloaded = await new AnnotationStore({ dir, logger: silent }).load()
+  assert.equal(
+    reloaded.get('an-20261118-ef3456')?.comment,
+    'comment ef3456',
+    'the event written after the torn line must not be fused into it',
+  )
+  assert.equal(reloaded.size, 2)
+  // The torn line still counts as a line; the blank ones never do.
+  assert.equal(reloaded.lines, 3)
 })
 
 test('list filters by state, url and kind', async () => {
