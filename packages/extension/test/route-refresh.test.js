@@ -277,6 +277,22 @@ async function bootContentScript({ sharedWorld = false } = {}) {
   /** One re-anchor pass, as the mutation scheduler would run it. */
   const tick = () => runs[0]()
 
+  /** Deliver a mutation record to the page observer, as the engine would. */
+  const mutate = (record) => {
+    assert.ok(observers.length > 0, 'the script observed the page')
+    for (const observer of observers) observer.callback([record])
+  }
+
+  /** Whether the script's observer is watching `target` right now. */
+  const watching = (target) => {
+    let seen = false
+    for (const entry of watched) {
+      if (entry.disconnect) seen = false
+      else if (entry.observe === target) seen = true
+    }
+    return seen
+  }
+
   return {
     sandbox,
     window,
@@ -285,11 +301,13 @@ async function bootContentScript({ sharedWorld = false } = {}) {
     marks,
     document,
     watched,
+    watching,
     flushTimers,
     queries,
     fire,
     routeNotice,
     tick,
+    mutate,
   }
 }
 
@@ -422,6 +440,30 @@ test('popstate refreshes when the document moved', async () => {
 
   assert.equal(harness.queries().length, before + 1)
   assert.equal(harness.queries().at(-1), 'http://127.0.0.1:5500/app/back-here')
+})
+
+test('the observer follows a replaced body', async () => {
+  const harness = await bootContentScript()
+  const bodyBefore = harness.document.body
+  assert.equal(harness.watching(bodyBefore), true, 'boot watches the body')
+  assert.equal(harness.watching(harness.document.documentElement), true, '<html> is watched for a body swap')
+
+  // Turbolinks-style: the whole node is swapped, detaching the one watched.
+  // The swap is a childList mutation of <html>, and the engine delivering it
+  // is the only reason the script can notice: nothing inside the new body
+  // reaches an observer still parked on the old one.
+  const replacement = { nodeType: 1, nodeName: 'BODY' }
+  harness.document.body = replacement
+  harness.mutate({
+    type: 'childList',
+    target: harness.document.documentElement,
+    removedNodes: [bodyBefore],
+    addedNodes: [replacement],
+  })
+  harness.flushTimers()
+
+  assert.equal(harness.watching(replacement), true, 'the next pass watches the new body')
+  assert.equal(harness.watching(bodyBefore), false, 'and lets go of the detached one')
 })
 
 // ── the page world (DSH Desktop's <webview> bundle, D27) ────────────────────

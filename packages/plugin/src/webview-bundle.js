@@ -8904,13 +8904,19 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
   // ── re-anchoring loop ──────────────────────────────────────────────────────
 
   /**
-   * The mutation-driven pass, and the fallback for a navigation the hook did
-   * not announce — no hook in DSH Desktop's `<webview>`, a tab that predates
-   * the install, a router that replaced the method. The tick runs precisely
-   * after the view swap that made the old marks wrong, so `location.href` is
-   * compared here as well; the refresh itself stays debounced.
+   * The mutation-driven pass. Two checks ride along because this is the one
+   * pass that already runs whenever the page changed:
+   *
+   * - `location.href` is compared against the loaded route. The MAIN-world
+   *   hook announces `pushState`/`replaceState`, but not every navigation is
+   *   announced — no hook in DSH Desktop's `<webview>`, a tab that predates
+   *   the install, a router that replaced the method — and the tick runs
+   *   precisely after the view swap that makes the old marks wrong.
+   * - The observer is pointed back at `document.body`, which the page may
+   *   have swapped wholesale; see `observeNow`.
    */
   function onRehydrateTick() {
+    observeNow()
     onPossibleRouteChange()
     if (!state.hidden) refreshRecords({ mode: 'stale' })
   }
@@ -8946,10 +8952,22 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     }
   }
 
+  /**
+   * Watch the body's subtree, and `<html>`'s own children for a page that
+   * replaces the whole body (Turbolinks and friends): the old node then
+   * detaches with the observer still on it, nothing inside the new one is
+   * reported, and the pass that would re-point it never runs. Observing the
+   * swap itself is what keeps that from being a dead end — the record is an
+   * ordinary mutation, so the tick follows and lands here again. Disconnecting
+   * first drops the detached registration; re-observing a live target is a
+   * no-op for the engine.
+   */
   function observeNow() {
     if (!state.observer || !document.body) return
     try {
+      state.observer.disconnect()
       state.observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+      if (document.documentElement) state.observer.observe(document.documentElement, { childList: true })
     } catch {
       // The body was replaced by the page; the next mutation pass fails too but
       // must not throw into the page.
