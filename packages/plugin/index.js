@@ -20,6 +20,7 @@ import { createBridge, tokenMatches } from './src/bridge.js'
 import { createDirBrowser, registerDirsRoute } from './src/dirs.js'
 import { createDiscovery, isIpv4Loopback, shouldLocate } from './src/discovery.js'
 import { createEventStream, registerEventsRoute } from './src/events.js'
+import { registerExtensionAdmission } from './src/extgate.js'
 import { createFocusStore, focusedSession, registerFocusRoute } from './src/focus.js'
 import { startLocator } from './src/locator.js'
 import { createAnnotationMentions } from './src/mentions.js'
@@ -193,6 +194,13 @@ export async function apply(ctx, config = {}) {
       },
       logger,
     })
+
+    // DSH 0.3 runs the host source fence (Host/Origin, `sec-fetch-site`) in
+    // front of every route before its handler gets a turn, and the extension's
+    // `moz-extension://` / `chrome-extension://` Origin fails it. The routes
+    // the extension calls register ahead of that fence so their token is the
+    // admission check again; the page routes below stay behind it.
+    webCtx.effect(() => registerExtensionAdmission(webCtx), 'dsh-marker: extension route admission')
 
     webCtx.effect(() => bridge.attach(webCtx.webServer), 'dsh-marker: /ext/anno bridge')
     webCtx.effect(

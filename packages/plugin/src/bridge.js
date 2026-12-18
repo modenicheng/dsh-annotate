@@ -497,7 +497,8 @@ export function createBridge({
     // decrypted stream. Nothing here may read `x-forwarded-*` or the request's
     // origin to decide whether to accept the connection — a proxy that
     // terminates TLS is invisible to the handshake, and the token is the only
-    // admission check.
+    // admission check. DSH 0.3 puts its own Origin fence in front of this
+    // handler; `extgate.js` admits the route past it so that stays true.
     const upgrade = webServer.registerUpgrade({
       path: WS_PATH,
       auth: 'anonymous',
