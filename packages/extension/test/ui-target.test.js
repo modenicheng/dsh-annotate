@@ -554,6 +554,90 @@ test('manual chosen during the probe keeps manual, and the toggle round-trips', 
   )
 })
 
+/**
+ * A host that answers the locations view at once and holds every other
+ * level until the test releases it, so answers can be made to arrive out of
+ * order.
+ */
+function slowHost() {
+  /** @type {Map<string, { resolve: (reply: any) => void, reject: (reason: unknown) => void }>} */
+  const held = new Map()
+  const onBrowseDirs = (path) => {
+    if (path === '') return { ok: true, roots: ['C:\\', 'D:\\'], home: 'C:\\Users\\u', entries: [], truncated: false }
+    return new Promise((resolve, reject) => held.set(path, { resolve, reject }))
+  }
+  /** Settle one held request and let the picker's promise chains run. */
+  const settle = async (path, action) => {
+    action(held.get(path))
+    await ticks()
+  }
+  return {
+    onBrowseDirs,
+    answer: (path, reply) =>
+      settle(path, (request) => request.resolve({ ok: true, entries: [], truncated: false, ...reply })),
+    fail: (path) => settle(path, (request) => request.reject(new Error('offline'))),
+  }
+}
+
+test('a late answer to an earlier directory never overwrites the latest one', async () => {
+  const host = slowHost()
+  const { state, fields, home, crumb, enterCreate } = await installTarget(WORKSPACES, host)
+  await enterCreate()
+
+  // D:\ is loading (the list says so) when Home is pressed — the one control
+  // that stays live while a level is in flight — and the host answers Home
+  // first.
+  fields.children[F.FS_LIST].children[2].fire('click')
+  assert.equal(fields.children[F.FS_LIST].children[0].textContent, 'fsLoading')
+  home().fire('click')
+  await host.answer('C:\\Users\\u', { path: 'C:\\Users\\u', parent: 'C:\\Users' })
+  assert.equal(state.fsPath, 'C:\\Users\\u')
+  assert.equal(state.fsBusy, false)
+
+  await host.answer('D:\\', { path: 'D:\\', parent: '' })
+  assert.equal(state.fsPath, 'C:\\Users\\u', "D:\\'s late answer is dropped")
+  assert.equal(state.fsParent, 'C:\\Users')
+  assert.deepEqual(
+    crumb().children.map((child) => child.textContent),
+    ['C:', '', 'Users', '', 'u'],
+  )
+})
+
+test('an earlier failure lands only while its request is still the latest', async () => {
+  const host = slowHost()
+  const { state, fields, home, enterCreate } = await installTarget(WORKSPACES, host)
+  await enterCreate()
+  fields.children[F.FS_LIST].children[2].fire('click')
+  home().fire('click')
+  await host.answer('C:\\Users\\u', { path: 'C:\\Users\\u', parent: 'C:\\Users' })
+
+  // D:\ fails after Home already answered: no error, no busy flag.
+  await host.fail('D:\\')
+  assert.equal(state.fsError, '')
+  assert.equal(state.fsBusy, false)
+  assert.equal(state.fsPath, 'C:\\Users\\u')
+})
+
+test('an answer that lands after the composer reopened is dropped', async () => {
+  const host = slowHost()
+  const { part, state, fields, enterCreate } = await installTarget(WORKSPACES, host)
+  await enterCreate()
+  fields.children[F.FS_LIST].children[2].fire('click')
+
+  // Leave and reopen while D:\ is still loading: its answer belongs to the
+  // previous open and must not resurrect that level in the fresh panel.
+  part.resetForOpen()
+  await host.answer('D:\\', { path: 'D:\\', parent: '' })
+  assert.equal(state.fsReady, false)
+  assert.equal(state.fsPath, '')
+
+  await enterCreate()
+  assert.deepEqual(
+    fields.children[F.FS_LIST].children.map((row) => row.children[0].textContent),
+    ['fsHome', 'C:\\', 'D:\\'],
+  )
+})
+
 test('Escape walks back one level per press and reopening resets the arm', async () => {
   const host = hostOf(TREE)
   const { part, state, fields, crumbHead, enterCreate } = await installTarget(WORKSPACES, host)

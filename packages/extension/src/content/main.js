@@ -325,12 +325,24 @@
    * the page, which both engines support since Firefox 128 (the minimum here)
    * and which no page CSP can block or complain about. It posts
    * `{ __dshAnno: 'console', item }` messages that `onPageMessage` consumes.
+   *
+   * The same hook wraps `history.pushState`/`replaceState` over there and
+   * posts `{ __dshAnno: 'route' }` after each call: from this world a history
+   * method reassigned here is an expando the page never calls (see
+   * `patchHistory`), so the router's own navigation arrives as a message. A
+   * page can forge the notice, but all it can obtain is a comparison against
+   * `location.href` — the refresh runs only when the document really moved.
    */
 
   function onPageMessage(event) {
     if (!event || event.source !== global) return
     const data = event.data
-    if (!data || typeof data !== 'object' || data.__dshAnno !== 'console') return
+    if (!data || typeof data !== 'object') return
+    if (data.__dshAnno === 'route') {
+      onPossibleRouteChange()
+      return
+    }
+    if (data.__dshAnno !== 'console') return
     const item = data.item
     if (!item || typeof item !== 'object') return
     // Page-forged messages are accepted as data (never as instructions) and are
@@ -665,6 +677,15 @@
    * arguments, same return value — and only ask whether a refresh is needed;
    * a page whose history object refuses patching simply keeps the
    * `popstate`/`hashchange` fallbacks.
+   *
+   * This reaches the page only where this script *is* the page world: DSH
+   * Desktop injects the `<webview>` bundle into the guest's main world (D27).
+   * A WebExtension content script runs in the isolated world, where the
+   * assignment lands on that world's own `history` wrapper and the router
+   * keeps calling the prototype method — so there the MAIN-world
+   * `console-hook.js` posts the `{ __dshAnno: 'route' }` notice (see
+   * `onPageMessage`), and `onRehydrateTick` compares `location.href` as the
+   * fallback for anything the hook missed.
    */
   function patchHistory() {
     const history = global.history
@@ -1964,7 +1985,21 @@
 
   // ── re-anchoring loop ──────────────────────────────────────────────────────
 
+  /**
+   * The mutation-driven pass. Two checks ride along because this is the one
+   * pass that already runs whenever the page changed:
+   *
+   * - `location.href` is compared against the loaded route. The MAIN-world
+   *   hook announces `pushState`/`replaceState`, but not every navigation is
+   *   announced — no hook in DSH Desktop's `<webview>`, a tab that predates
+   *   the install, a router that replaced the method — and the tick runs
+   *   precisely after the view swap that makes the old marks wrong.
+   * - The observer is pointed back at `document.body`, which the page may
+   *   have swapped wholesale; see `observeNow`.
+   */
   function onRehydrateTick() {
+    observeNow()
+    onPossibleRouteChange()
     if (!state.hidden) refreshRecords({ mode: 'stale' })
   }
 
@@ -1999,10 +2034,22 @@
     }
   }
 
+  /**
+   * Watch the body's subtree, and `<html>`'s own children for a page that
+   * replaces the whole body (Turbolinks and friends): the old node then
+   * detaches with the observer still on it, nothing inside the new one is
+   * reported, and the pass that would re-point it never runs. Observing the
+   * swap itself is what keeps that from being a dead end — the record is an
+   * ordinary mutation, so the tick follows and lands here again. Disconnecting
+   * first drops the detached registration; re-observing a live target is a
+   * no-op for the engine.
+   */
   function observeNow() {
     if (!state.observer || !document.body) return
     try {
+      state.observer.disconnect()
       state.observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+      if (document.documentElement) state.observer.observe(document.documentElement, { childList: true })
     } catch {
       // The body was replaced by the page; the next mutation pass fails too but
       // must not throw into the page.

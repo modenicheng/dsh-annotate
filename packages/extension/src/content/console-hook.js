@@ -8,9 +8,9 @@
  * violation and silently lose console capture) are covered too.
  *
  * It must stay a plain classic script: no imports and no `browser`/`chrome`
- * APIs, which do not exist in the page world. The message shape is consumed by
- * `onPageMessage` in `src/content/main.js`; `window.__DSH_ANNO_HOOK__` guards
- * against double registration.
+ * APIs, which do not exist in the page world. The message shapes are consumed
+ * by `onPageMessage` in `src/content/main.js`; `window.__DSH_ANNO_HOOK__`
+ * guards against double registration.
  */
 ;(function () {
   if (window.__DSH_ANNO_HOOK__) return
@@ -50,4 +50,28 @@
     }
     post({ kind: 'unhandledrejection', message: text })
   })
+
+  // SPA routers navigate through `history.pushState` / `replaceState` with no
+  // event an isolated world could see, and a wrapper installed *there* is an
+  // expando on that world's own `history` wrapper — the page's router keeps
+  // calling the prototype method. So the wrapper lives here, where the page's
+  // calls go, and only says "a navigation may have happened": the isolated
+  // world compares `location.href` before doing anything. Transparent on the
+  // way through (same receiver, arguments and return value); a native call
+  // that throws propagates unchanged, since the URL did not move.
+  const history = window.history
+  if (history && typeof history.pushState === 'function' && typeof history.replaceState === 'function') {
+    for (const name of ['pushState', 'replaceState']) {
+      const original = history[name]
+      history[name] = function dshAnnoPatchedState(...args) {
+        const result = original.apply(this, args)
+        try {
+          window.postMessage({ __dshAnno: 'route' }, '*')
+        } catch {
+          // Without postMessage the tick's `location.href` check still covers.
+        }
+        return result
+      }
+    }
+  }
 })()
