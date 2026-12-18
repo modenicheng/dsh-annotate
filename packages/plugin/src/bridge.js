@@ -340,7 +340,16 @@ export function createBridge({
         patch.resolution = null
         break
       case 'edit':
-        patch.comment = String(frame.comment)
+        // The wire validator bounds the comment first; this is the second
+        // gate for the webview RPC, which calls `mutateRecord` directly.
+        if (typeof frame.comment !== 'string' || frame.comment.length > LIMITS.commentChars) {
+          return {
+            ok: false,
+            code: 'protocol',
+            error: `edit requires a comment of at most ${LIMITS.commentChars} characters`,
+          }
+        }
+        patch.comment = frame.comment
         break
       default:
         return { ok: false, code: 'protocol', error: `unknown mutate action ${String(frame.action)}` }

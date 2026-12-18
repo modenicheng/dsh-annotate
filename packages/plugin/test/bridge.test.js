@@ -577,6 +577,41 @@ test('anno.mutate refuses an unknown action instead of writing a no-op patch', a
   await alice.expectNone((frame) => frame.t === 'anno.event' && frame.type === 'updated')
 })
 
+test('anno.mutate edit is bounded like create, on the socket and on the RPC path', async (t) => {
+  const host = await openHost(t, 'mutate-edit')
+  const alice = await host.client()
+  await authenticate(alice)
+  const id = 'an-20261118-aaaaaa'
+
+  alice.send({ t: 'anno.create', reqId: 'c1', record: record('aaaaaa', { comment: 'short' }) })
+  await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'c1')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm1', id, action: 'edit', comment: 'x'.repeat(LIMITS.commentChars + 1) })
+  const refused = await alice.waitFor((frame) => frame.t === 'error')
+  assert.equal(refused.code, 'protocol')
+  assert.match(refused.message, /edit/)
+  assert.equal(host.store.get(id)?.comment, 'short', 'a refused edit must not reach the store')
+  await alice.expectNone((frame) => frame.t === 'anno.event' && frame.type === 'updated')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm2', id, action: 'edit', comment: 'x'.repeat(LIMITS.commentChars) })
+  const ack = await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'm2')
+  assert.equal(ack.state, 'open')
+  assert.equal(host.store.get(id)?.comment.length, LIMITS.commentChars)
+
+  // An id that cannot be stored is a protocol error, not a missing record.
+  alice.send({ t: 'anno.mutate', reqId: 'm3', id: 'an-20261118-AAAAAA', action: 'resolve' })
+  const malformed = await alice.waitFor((frame) => frame.t === 'error')
+  assert.equal(malformed.code, 'protocol')
+  assert.match(malformed.message, /anno\.mutate\.id/)
+
+  // The webview RPC calls `mutateRecord` without going through the wire
+  // validator, so the bound is enforced there as well.
+  const direct = await host.bridge.mutateRecord({ id, action: 'edit', comment: 'y'.repeat(LIMITS.commentChars + 1) })
+  assert.equal(direct.ok, false)
+  assert.equal(direct.code, 'protocol')
+  assert.equal(host.store.get(id)?.comment.length, LIMITS.commentChars)
+})
+
 test('requestPick rejects when no browser is connected', async (t) => {
   const host = await openHost(t, 'pick-none')
   await assert.rejects(host.bridge.requestPick({ prompt: 'Where?' }), /no browser connected/)

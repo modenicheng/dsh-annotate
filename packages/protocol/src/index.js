@@ -206,6 +206,8 @@ export const LIMITS = {
   excerptChars: 2_000,
   outerHtmlChars: 4_096,
   quoteChars: 4_000,
+  /** Context either side of a selection quote; the overlay sends 32 each. */
+  quoteContextChars: 64,
   imageBase64Chars: 32 * 1024 * 1024,
   /**
    * Whole frame, in characters, on top of the per-field bounds: two
@@ -372,8 +374,29 @@ function isString(value) {
   return typeof value === 'string'
 }
 
+/** @param {unknown} value */
+function isAnnotationId(value) {
+  return isString(value) && ID_PATTERN.test(value)
+}
+
+/**
+ * Record a violation when a string field runs past its bound. Non-strings are
+ * left to the type checks, so one field reports one problem.
+ * @param {string[]} errors
+ * @param {string} field
+ * @param {unknown} value
+ * @param {number} max
+ */
+function boundedString(errors, field, value, max) {
+  if (isString(value) && value.length > max) errors.push(`${field} exceeds ${max} characters`)
+}
+
 /**
  * Validate one anchor and return human-readable violations.
+ *
+ * The text bounds are the ones the overlay already cuts to; a frame that
+ * ignores them is refused here rather than stored, so the host never holds a
+ * selector or excerpt larger than its own limit.
  * @param {unknown} anchor
  * @param {string} [path]
  * @returns {string[]}
@@ -394,21 +417,51 @@ export function validateAnchor(anchor, path = 'anchor') {
     else {
       if (!isString(quote.exact) || quote.exact.length === 0)
         errors.push(`${path}.quote.exact must be a non-empty string`)
+      else boundedString(errors, `${path}.quote.exact`, quote.exact, LIMITS.quoteChars)
       if (!isString(quote.prefix)) errors.push(`${path}.quote.prefix must be a string`)
+      else boundedString(errors, `${path}.quote.prefix`, quote.prefix, LIMITS.quoteContextChars)
       if (!isString(quote.suffix)) errors.push(`${path}.quote.suffix must be a string`)
+      else boundedString(errors, `${path}.quote.suffix`, quote.suffix, LIMITS.quoteContextChars)
+    }
+    if (isPlainObject(anchor.domRange)) {
+      boundedString(errors, `${path}.domRange.blockSelector`, anchor.domRange.blockSelector, LIMITS.selectorChars)
     }
   } else if (anchor.kind === 'element') {
     const selectors = anchor.selectors
     if (!isPlainObject(selectors)) errors.push(`${path}.selectors must be an object`)
-    else if (!isString(selectors.cssPath) && !isString(selectors.xpath) && !isString(selectors.stable)) {
-      errors.push(`${path}.selectors needs at least one of stable|cssPath|xpath`)
+    else {
+      if (!isString(selectors.cssPath) && !isString(selectors.xpath) && !isString(selectors.stable)) {
+        errors.push(`${path}.selectors needs at least one of stable|cssPath|xpath`)
+      }
+      for (const key of ['stable', 'cssPath', 'xpath']) {
+        boundedString(errors, `${path}.selectors.${key}`, selectors[key], LIMITS.selectorChars)
+      }
     }
-    if (!isPlainObject(anchor.fingerprint)) errors.push(`${path}.fingerprint must be an object`)
+    const fingerprint = anchor.fingerprint
+    if (!isPlainObject(fingerprint)) errors.push(`${path}.fingerprint must be an object`)
+    else {
+      boundedString(errors, `${path}.fingerprint.textExcerpt`, fingerprint.textExcerpt, LIMITS.excerptChars)
+      boundedString(errors, `${path}.fingerprint.outerHtmlPreview`, fingerprint.outerHtmlPreview, LIMITS.outerHtmlChars)
+    }
   } else {
     if (!isRect(anchor.pageRect)) errors.push(`${path}.pageRect must be {x,y,w,h} numbers`)
     if (!isRect(anchor.viewportRect)) errors.push(`${path}.viewportRect must be {x,y,w,h} numbers`)
+    if (isPlainObject(anchor.anchorElement)) {
+      boundedString(errors, `${path}.anchorElement.selector`, anchor.anchorElement.selector, LIMITS.selectorChars)
+    }
     if (anchor.intersectingElements !== undefined && !Array.isArray(anchor.intersectingElements)) {
       errors.push(`${path}.intersectingElements must be an array when present`)
+    } else if (Array.isArray(anchor.intersectingElements)) {
+      anchor.intersectingElements.forEach((entry, index) => {
+        if (!isPlainObject(entry)) return
+        boundedString(errors, `${path}.intersectingElements[${index}].selector`, entry.selector, LIMITS.selectorChars)
+        boundedString(
+          errors,
+          `${path}.intersectingElements[${index}].textExcerpt`,
+          entry.textExcerpt,
+          LIMITS.excerptChars,
+        )
+      })
     }
   }
   return errors
@@ -449,7 +502,7 @@ export function validateRecord(record) {
   /** @type {string[]} */
   const errors = []
   if (!isPlainObject(record)) return ['record must be an object']
-  if (!isString(record.id) || !ID_PATTERN.test(record.id)) errors.push('record.id must match an-<yyyymmdd>-<6 hex>')
+  if (!isAnnotationId(record.id)) errors.push('record.id must match an-<yyyymmdd>-<6 hex>')
   if (!isString(record.url) || record.url.length === 0) errors.push('record.url must be a non-empty string')
   else if (record.url.length > LIMITS.urlChars) errors.push(`record.url exceeds ${LIMITS.urlChars} characters`)
   if (!isString(record.comment)) errors.push('record.comment must be a string')
@@ -701,13 +754,21 @@ export function parseClientFrame(raw) {
       }
       return { ok: true, frame: value }
     case 'anno.mutate': {
-      if (typeof value.id !== 'string') return { ok: false, reason: 'anno.mutate.id is required' }
+      // Only a stored id can be mutated, and every stored id passed
+      // `validateRecord`; anything else is a protocol error, not a miss.
+      if (!isAnnotationId(value.id)) {
+        return { ok: false, reason: 'anno.mutate.id must match an-<yyyymmdd>-<6 hex>' }
+      }
       const actions = ['resolve', 'wont_fix', 'reopen', 'delete', 'edit']
       if (!actions.includes(value.action))
         return { ok: false, reason: `anno.mutate.action must be one of ${actions.join('|')}` }
       if (!optionalString(value.note, LIMITS.noteChars)) return { ok: false, reason: 'note must be a bounded string' }
-      if (value.action === 'edit' && typeof value.comment !== 'string') {
-        return { ok: false, reason: 'edit requires comment' }
+      // Unlike `note`, the comment is what an edit writes, so it is required.
+      if (
+        value.action === 'edit' &&
+        (typeof value.comment !== 'string' || value.comment.length > LIMITS.commentChars)
+      ) {
+        return { ok: false, reason: 'edit requires a bounded comment' }
       }
       return { ok: true, frame: value }
     }

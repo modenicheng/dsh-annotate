@@ -11,8 +11,10 @@
  */
 
 import assert from 'node:assert/strict'
-import { bootContent, createDocument, FakeElement, FakeText, plain } from './content-harness.js'
 import { test } from 'node:test'
+
+import { LIMITS } from '../src/shared/protocol.js'
+import { bootContent, createDocument, FakeElement, FakeText, plain } from './content-harness.js'
 
 /** A `<p id="story">` with three text nodes, the shape a one-paragraph mark uses. */
 function storyDocument() {
@@ -206,6 +208,19 @@ test('an element anchor prefers the id, then a test-id, then an href', async () 
 
   const link = await anchorFor('a', { href: '/docs' })
   assert.equal(link.state.anchor.selectors.stable, 'a[href="/docs"]', 'a link falls back to its href')
+})
+
+test('an id longer than the selector bound is cut, and the anchor still validates', async () => {
+  // An id may be any length, and the host refuses a selector past
+  // `LIMITS.selectorChars`; the stable selector is therefore bounded exactly
+  // like `cssPath` and `xpath`, so the whole anchor still passes the protocol.
+  const { ns, state } = await anchorFor('button', { id: `a${'b'.repeat(5_000)}` })
+  const { stable, cssPath, xpath } = state.anchor.selectors
+  assert.equal(stable.length, LIMITS.selectorChars)
+  assert.equal(cssPath.length, LIMITS.selectorChars)
+  assert.equal(xpath.length, LIMITS.selectorChars)
+  assert.ok(stable.startsWith('#ab'), 'the cut keeps the head of the selector')
+  assert.deepEqual(plain(ns.anchor.validate(state.anchor)), [])
 })
 
 test('a duplicated id is not stable, and a bare element still gets a path', async () => {

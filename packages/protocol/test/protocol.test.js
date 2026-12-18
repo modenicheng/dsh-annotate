@@ -203,8 +203,113 @@ test('client frames reject unknown types and bad payloads', () => {
   assert.equal(parseClientFrame({ t: 'hello', token: 't', version: 1 }).ok, true)
   assert.equal(parseClientFrame({ t: 'anno.create', record: {} }).ok, false)
   assert.equal(parseClientFrame({ t: 'anno.create', record: record() }).ok, true)
-  assert.equal(parseClientFrame({ t: 'anno.mutate', id: 'x', action: 'delete' }).ok, true)
-  assert.equal(parseClientFrame({ t: 'anno.mutate', id: 'x', action: 'edit' }).ok, false)
+  assert.equal(parseClientFrame({ t: 'anno.mutate', id: record().id, action: 'delete' }).ok, true)
+  assert.equal(parseClientFrame({ t: 'anno.mutate', id: record().id, action: 'edit' }).ok, false)
+})
+
+test('anno.mutate names a real annotation and bounds what edit writes', () => {
+  const id = record().id
+  assert.equal(parseClientFrame({ t: 'anno.mutate', id, action: 'edit', comment: '' }).ok, true)
+  assert.equal(
+    parseClientFrame({ t: 'anno.mutate', id, action: 'edit', comment: 'c'.repeat(LIMITS.commentChars) }).ok,
+    true,
+  )
+  assert.equal(
+    parseClientFrame({ t: 'anno.mutate', id, action: 'edit', comment: 'c'.repeat(LIMITS.commentChars + 1) }).ok,
+    false,
+    'an edit is bounded like the comment it replaces',
+  )
+  // Only a stored id can be mutated, and every stored id has this shape.
+  for (const bad of ['', 'x', 'an-20261118-ABCDEF', 'an-20261118-abcde', 'an-20261-abcdef']) {
+    assert.equal(parseClientFrame({ t: 'anno.mutate', id: bad, action: 'delete' }).ok, false, JSON.stringify(bad))
+  }
+})
+
+test('anchor text is bounded on the wire, and the bounds admit what the overlay sends', () => {
+  const long = (count) => 'x'.repeat(count)
+  const selection = record().anchor
+  // The overlay cuts the quote without an ellipsis and every css path with
+  // one, so both land exactly on their limits; the context is 32 each side.
+  assert.deepEqual(
+    validateAnchor({
+      ...selection,
+      quote: { exact: long(LIMITS.quoteChars), prefix: long(32), suffix: long(32) },
+      domRange: { ...selection.domRange, blockSelector: long(LIMITS.selectorChars) },
+    }),
+    [],
+  )
+  assert.match(
+    validateAnchor({ ...selection, quote: { ...selection.quote, exact: long(LIMITS.quoteChars + 1) } }).join(),
+    /quote\.exact exceeds 4000/,
+  )
+  assert.match(
+    validateAnchor({ ...selection, quote: { ...selection.quote, prefix: long(LIMITS.quoteContextChars + 1) } }).join(),
+    /quote\.prefix exceeds/,
+  )
+  assert.match(
+    validateAnchor({
+      ...selection,
+      domRange: { ...selection.domRange, blockSelector: long(LIMITS.selectorChars + 1) },
+    }).join(),
+    /blockSelector exceeds/,
+  )
+
+  const element = {
+    kind: 'element',
+    selectors: { stable: '#go', cssPath: long(LIMITS.selectorChars), xpath: long(LIMITS.selectorChars) },
+    fingerprint: {
+      tag: 'button',
+      textExcerpt: long(LIMITS.excerptChars),
+      outerHtmlPreview: long(LIMITS.outerHtmlChars),
+    },
+    rect: { x: 0, y: 0, w: 1, h: 1 },
+  }
+  assert.deepEqual(validateAnchor(element), [])
+  assert.match(
+    validateAnchor({ ...element, selectors: { ...element.selectors, stable: long(LIMITS.selectorChars + 1) } }).join(),
+    /selectors\.stable exceeds/,
+  )
+  assert.match(
+    validateAnchor({ ...element, selectors: { ...element.selectors, cssPath: long(LIMITS.selectorChars + 1) } }).join(),
+    /selectors\.cssPath exceeds/,
+  )
+  assert.match(
+    validateAnchor({
+      ...element,
+      fingerprint: { ...element.fingerprint, textExcerpt: long(LIMITS.excerptChars + 1) },
+    }).join(),
+    /textExcerpt exceeds/,
+  )
+  assert.match(
+    validateAnchor({
+      ...element,
+      fingerprint: { ...element.fingerprint, outerHtmlPreview: long(LIMITS.outerHtmlChars + 1) },
+    }).join(),
+    /outerHtmlPreview exceeds/,
+  )
+
+  const region = {
+    kind: 'region',
+    pageRect: { x: 0, y: 0, w: 10, h: 10 },
+    viewportRect: { x: 0, y: 0, w: 10, h: 10 },
+    anchorElement: { selector: long(LIMITS.selectorChars), offsetX: 0, offsetY: 0 },
+    intersectingElements: [{ tag: 'p', selector: long(LIMITS.selectorChars), textExcerpt: long(80) }],
+  }
+  assert.deepEqual(validateAnchor(region), [])
+  assert.match(
+    validateAnchor({
+      ...region,
+      anchorElement: { ...region.anchorElement, selector: long(LIMITS.selectorChars + 1) },
+    }).join(),
+    /anchorElement\.selector exceeds/,
+  )
+  assert.match(
+    validateAnchor({
+      ...region,
+      intersectingElements: [{ tag: 'p', selector: long(LIMITS.selectorChars + 1) }],
+    }).join(),
+    /intersectingElements\[0\]\.selector exceeds/,
+  )
 })
 
 test('server frames are parsed symmetrically', () => {
