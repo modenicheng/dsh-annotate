@@ -124,6 +124,25 @@ test('compaction keeps the live projection and drops dead lines', async () => {
   assert.equal(reloaded.get('an-20261118-eeeeee')?.comment, 'edit 2499')
 })
 
+test('compaction keeps seq monotonic on the wire and after a reload', async () => {
+  const dir = join(root, 'compact-seq')
+  const store = await new AnnotationStore({ dir, logger: silent }).load()
+  await store.put(record('aaaa11'))
+  await store.setImage('an-20261118-aaaa11', { attachmentId: 'sha256:abc', mediaType: 'image/png', bytes: 12 })
+  for (let index = 0; index < 2_500; index += 1) {
+    await store.patch('an-20261118-aaaa11', { comment: `edit ${index}` })
+  }
+  const before = store.seq
+  assert.equal(await store.maybeCompact(), true)
+  // acks, events and nudges all carry seq as a change marker; a compaction
+  // must not make the next change look older than the previous one.
+  assert.ok(store.seq >= before, `seq went backwards across compaction: ${before} -> ${store.seq}`)
+  const next = await store.put(record('bbbb22'))
+  assert.ok(next > before, `the first event after compaction (${next}) must outrank the last before it (${before})`)
+  const reloaded = await new AnnotationStore({ dir, logger: silent }).load()
+  assert.equal(reloaded.seq, store.seq, 'the folded log keeps the same seq')
+})
+
 test('image references survive a reload', async () => {
   const dir = join(root, 'images')
   const store = await new AnnotationStore({ dir, logger: silent }).load()

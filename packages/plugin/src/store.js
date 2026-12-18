@@ -241,7 +241,11 @@ export class AnnotationStore {
     return this.#serialize(async () => {
       if (force && this.lines < COMPACT_MIN_LINES) return false
       const lines = []
-      let seq = 0
+      // Continue the sequence rather than restarting it: `anno.ack`,
+      // `anno.event` and `anno.nudge` all carry seq as a change marker, and a
+      // number that goes backwards makes the next change look older than the
+      // one before it.
+      let seq = this.seq
       for (const [id, record] of this.records) {
         seq += 1
         lines.push(JSON.stringify({ op: 'put', ts: new Date().toISOString(), seq, id, data: record }))
