@@ -5527,6 +5527,14 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     }
 
     /**
+     * Sequence number of directory requests. Home stays live while a level is
+     * loading, so two requests can overlap, and a host that reads a slow drive
+     * may answer them out of order; reopening the composer abandons one too.
+     * An answer to anything but the latest request is stale and is dropped.
+     */
+    let fsRequest = 0
+
+    /**
      * Ask the host for one level of its tree. A failure before the first
      * success retires the browser for this open — the typed absolute path is
      * the whole flow then; a later failure keeps the current level and shows
@@ -5538,11 +5546,13 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
         state.fsUnsupported = true
         return
       }
+      const request = ++fsRequest
       state.fsBusy = true
       state.fsError = ''
       renderBrowseArea()
       Promise.resolve(handlers.onBrowseDirs(path)).then(
         (reply) => {
+          if (request !== fsRequest) return
           state.fsBusy = false
           if (reply && reply.ok === true) {
             // Adopt the level even while the user types a path by hand: the
@@ -5565,6 +5575,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
           renderBrowseArea()
         },
         () => {
+          if (request !== fsRequest) return
           state.fsBusy = false
           if (state.fsReady !== true) state.fsUnsupported = true
           else state.fsError = t('fsFailed')
@@ -5732,6 +5743,8 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       state.newPath = ''
       state.newTitle = ''
       state.newManual = false
+      // A level still loading belongs to the previous open; see `fsRequest`.
+      fsRequest += 1
       state.fsReady = false
       state.fsUnsupported = false
       state.fsBusy = false
