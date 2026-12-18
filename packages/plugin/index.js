@@ -325,12 +325,16 @@ export async function apply(ctx, config = {}) {
   })
 
   ctx.effect(
-    () => () => {
+    () => async () => {
       bridge.cancelAllPicks()
       // A page still holding an event stream would wait on a Host that is gone;
       // closing it makes `EventSource` reconnect to the next one instead.
       events.close()
-      void store.flush()
+      // Cordis awaits an async disposer before the fiber is gone, so the last
+      // appends reach the disk instead of racing the process exit.
+      await store.flush()
+      await queue.flush()
+      await focus.flush()
     },
     'dsh-marker: shutdown',
   )
