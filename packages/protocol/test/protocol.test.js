@@ -312,10 +312,62 @@ test('anchor text is bounded on the wire, and the bounds admit what the overlay 
   )
 })
 
-test('server frames are parsed symmetrically', () => {
-  const ok = parseServerFrame(encodeFrame({ t: 'hello.ok', version: 1, openCount: 2 }))
-  assert.equal(ok.ok, true)
-  assert.equal(parseServerFrame({ t: 'anno.create' }).ok, false)
+test('server frames are parsed symmetrically, and each payload has a shape', () => {
+  // hello.ok: the extension reads `version` and `openCount`; D15 added the
+  // window floor, so a host without it still parses.
+  const hello = { t: 'hello.ok', version: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, openCount: 2 }
+  assert.equal(parseServerFrame(encodeFrame(hello)).ok, true)
+  assert.equal(
+    parseServerFrame({ t: 'hello.ok', version: PROTOCOL_VERSION }).ok,
+    true,
+    'the pre-D15 shape still parses',
+  )
+  assert.match(parseServerFrame({ t: 'hello.ok', version: '1' }).reason, /hello\.ok\.version/)
+  assert.match(parseServerFrame({ t: 'hello.ok', version: PROTOCOL_VERSION, minProtocol: 1.5 }).reason, /minProtocol/)
+  assert.match(parseServerFrame({ t: 'hello.ok', version: PROTOCOL_VERSION, openCount: '2' }).reason, /openCount/)
+
+  // anno.ack: the outbox removes by `id`, the popup shows `state`.
+  const ack = { t: 'anno.ack', reqId: 'outbox:an-20261118-abcdef', id: record().id, seq: 3, state: 'open' }
+  assert.equal(parseServerFrame(ack).ok, true)
+  assert.equal(parseServerFrame({ ...ack, state: 'deleted' }).ok, true, 'delete acknowledges with a state of its own')
+  assert.match(parseServerFrame({ ...ack, reqId: 'r'.repeat(121) }).reason, /reqId/)
+  assert.match(parseServerFrame({ ...ack, id: 'an-20261118-ABCDEF' }).reason, /anno\.ack\.id/)
+  assert.match(parseServerFrame({ ...ack, seq: '3' }).reason, /seq/)
+  assert.match(parseServerFrame({ ...ack, state: 'archived' }).reason, /anno\.ack\.state/)
+
+  // anno.query.ok / anno.event: the snapshot keeps whatever has a string id.
+  const query = { t: 'anno.query.ok', reqId: 'query:1', records: [record()], openCount: 1 }
+  assert.equal(parseServerFrame(query).ok, true)
+  assert.match(parseServerFrame({ ...query, records: {} }).reason, /records must be an array/)
+  assert.match(parseServerFrame({ ...query, records: [{ id: 1 }] }).reason, /records/)
+  assert.match(
+    parseServerFrame({ ...query, records: new Array(LIMITS.listLimit + 1).fill(record()) }).reason,
+    /list limit/,
+    'the host lists at most LIMITS.listLimit records',
+  )
+  const event = { t: 'anno.event', seq: 4, type: 'updated', record: record() }
+  assert.equal(parseServerFrame(event).ok, true)
+  assert.match(parseServerFrame({ ...event, type: 'archived' }).reason, /anno\.event\.type/)
+  assert.match(parseServerFrame({ ...event, record: null }).reason, /anno\.event\.record/)
+  assert.match(parseServerFrame({ ...event, seq: undefined }).reason, /seq/)
+
+  // pick.request / pick.cancel: the banner keys on `pickId`.
+  const pick = { t: 'pick.request', pickId: 'pk-abcdef', mode: 'region', prompt: 'Which chart?', timeoutMs: 5_000 }
+  assert.equal(parseServerFrame(pick).ok, true)
+  assert.equal(parseServerFrame({ t: 'pick.cancel', pickId: 'pk-abcdef' }).ok, true)
+  assert.match(parseServerFrame({ ...pick, pickId: '' }).reason, /pickId/)
+  assert.match(parseServerFrame({ ...pick, timeoutMs: '5000' }).reason, /timeoutMs/)
+
+  assert.equal(parseServerFrame({ t: 'error', code: 'not-found', message: 'no annotation' }).ok, true)
+  assert.match(parseServerFrame({ t: 'error', code: 42 }).reason, /code/)
+  // Host-authored text — a pick prompt, the reason for an error — has no
+  // bound of its own; the whole-frame budget below is its only limit.
+  assert.equal(parseServerFrame({ ...pick, prompt: 'x'.repeat(5_000) }).ok, true)
+  assert.equal(parseServerFrame({ t: 'error', code: 'protocol', message: 'x'.repeat(5_000) }).ok, true)
+  assert.equal(parseServerFrame({ t: 'pong' }).ok, true)
+  assert.equal(parseServerFrame({ t: 'anno.create' }).ok, false, 'a client frame type is not a host frame')
+  // The same whole-frame budget as client frames.
+  assert.match(parseServerFrame('x'.repeat(LIMITS.frameChars + 1)).reason, /size budget/)
 })
 
 test('sameCommand identity ignores query and hash', () => {

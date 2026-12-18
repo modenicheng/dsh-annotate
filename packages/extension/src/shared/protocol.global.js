@@ -333,6 +333,12 @@ const SERVER_FRAMES = [
   'error',
 ]
 
+/** `anno.ack.state`: a record state, or `deleted` from a delete. */
+const ACK_STATES = [...STATES, 'deleted']
+
+/** `anno.event.type`, in the store's vocabulary. */
+const EVENT_TYPES = ['created', 'updated', 'deleted']
+
 // ── model ───────────────────────────────────────────────────────────────────
 
 const ID_PATTERN = /^an-\d{8}-[0-9a-f]{6}$/
@@ -703,6 +709,34 @@ function optionalString(value, max = 200) {
   return typeof value === 'string' && value.length <= max
 }
 
+/**
+ * A string when present, with no bound of its own: for host-authored text
+ * (a pick prompt, an error message) the frame budget is the only limit.
+ * @param {unknown} value
+ */
+function optionalText(value) {
+  return value === undefined || isString(value)
+}
+
+/** @param {unknown} value */
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** @param {unknown} value */
+function optionalNumber(value) {
+  return value === undefined || isFiniteNumber(value)
+}
+
+/**
+ * The least the extension needs to keep a record it is shown: an object with
+ * a string id. The record rules are the host's to enforce when it stores.
+ * @param {unknown} record
+ */
+function isWireRecord(record) {
+  return isPlainObject(record) && isString(record.id)
+}
+
 /** @param {unknown} value */
 function optionalBase64(value) {
   if (value === undefined) return true
@@ -794,7 +828,13 @@ function parseClientFrame(raw) {
 
 /**
  * Parse a host frame. The extension uses this to reject a compromised or
- * stale host instead of trusting whatever arrives on the socket.
+ * stale host instead of trusting whatever arrives on the socket, so the
+ * payload is checked the way a client frame is: the fields the extension
+ * branches on, and the same whole-frame budget.
+ *
+ * Only shape, never the record rules: the host lists whatever it stored —
+ * including records written by an older build — and refusing the whole
+ * snapshot over one of them would blank every badge on the page.
  * @param {string | Uint8Array | unknown} raw
  * @returns {{ ok: true, frame: Record<string, any> } | { ok: false, reason: string }}
  */
@@ -802,6 +842,7 @@ function parseServerFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
     const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+    if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)
     } catch {
@@ -812,7 +853,68 @@ function parseServerFrame(raw) {
   if (typeof value.t !== 'string' || !SERVER_FRAMES.includes(value.t)) {
     return { ok: false, reason: `unknown server frame type ${JSON.stringify(value.t)}` }
   }
-  return { ok: true, frame: value }
+  if (!optionalString(value.reqId, 120)) return { ok: false, reason: 'reqId must be a short string' }
+
+  switch (value.t) {
+    case 'hello.ok':
+      if (!Number.isInteger(value.version)) return { ok: false, reason: 'hello.ok.version must be an integer' }
+      if (value.minProtocol !== undefined && !Number.isInteger(value.minProtocol)) {
+        return { ok: false, reason: 'hello.ok.minProtocol must be an integer' }
+      }
+      if (!optionalNumber(value.openCount)) return { ok: false, reason: 'hello.ok.openCount must be a number' }
+      if (!optionalString(value.wsPath)) return { ok: false, reason: 'hello.ok.wsPath must be a string' }
+      if (value.caps !== undefined && !isPlainObject(value.caps)) {
+        return { ok: false, reason: 'hello.ok.caps must be an object' }
+      }
+      if (value.activeSessions !== undefined && !Array.isArray(value.activeSessions)) {
+        return { ok: false, reason: 'hello.ok.activeSessions must be an array' }
+      }
+      return { ok: true, frame: value }
+    case 'pong':
+      return { ok: true, frame: value }
+    case 'anno.ack':
+      if (!isAnnotationId(value.id)) return { ok: false, reason: 'anno.ack.id must match an-<yyyymmdd>-<6 hex>' }
+      if (!isFiniteNumber(value.seq)) return { ok: false, reason: 'anno.ack.seq must be a number' }
+      if (!ACK_STATES.includes(value.state)) {
+        return { ok: false, reason: `anno.ack.state must be one of ${ACK_STATES.join('|')}` }
+      }
+      return { ok: true, frame: value }
+    case 'anno.query.ok':
+      if (!Array.isArray(value.records)) return { ok: false, reason: 'anno.query.ok.records must be an array' }
+      if (value.records.length > LIMITS.listLimit) {
+        return { ok: false, reason: `anno.query.ok.records exceeds the list limit of ${LIMITS.listLimit}` }
+      }
+      if (!value.records.every(isWireRecord))
+        return { ok: false, reason: 'anno.query.ok.records must be objects with an id' }
+      if (!optionalNumber(value.openCount)) {
+        return { ok: false, reason: 'anno.query.ok.openCount must be a number' }
+      }
+      return { ok: true, frame: value }
+    case 'anno.event':
+      if (!EVENT_TYPES.includes(value.type)) {
+        return { ok: false, reason: `anno.event.type must be one of ${EVENT_TYPES.join('|')}` }
+      }
+      if (!isFiniteNumber(value.seq)) return { ok: false, reason: 'anno.event.seq must be a number' }
+      if (!isWireRecord(value.record)) return { ok: false, reason: 'anno.event.record must be an object with an id' }
+      return { ok: true, frame: value }
+    case 'pick.request':
+    case 'pick.cancel':
+      if (typeof value.pickId !== 'string' || value.pickId === '' || value.pickId.length > 120) {
+        return { ok: false, reason: `${value.t}.pickId must be a short non-empty string` }
+      }
+      if (value.t === 'pick.cancel') return { ok: true, frame: value }
+      if (![value.mode, value.prompt, value.sessionId].every(optionalText)) {
+        return { ok: false, reason: 'pick.request mode, prompt and sessionId must be strings' }
+      }
+      if (!optionalNumber(value.timeoutMs)) return { ok: false, reason: 'pick.request.timeoutMs must be a number' }
+      return { ok: true, frame: value }
+    default:
+      // `error`: the socket layer shows `code` and `message` when present.
+      if (!optionalText(value.code) || !optionalText(value.message)) {
+        return { ok: false, reason: 'error code and message must be strings' }
+      }
+      return { ok: true, frame: value }
+  }
 }
 
 /** Encode a frame for the wire. */
