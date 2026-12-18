@@ -453,6 +453,47 @@ test('the page names the chip, even when no target Session was picked', async ()
   assert.equal(ns.PROTOCOL.validateRecord(answer.record).length, 0)
 })
 
+test('a submission whose tab already shows another document is queued without a crop to retry', async () => {
+  // The content script read `location.href` a moment before the background
+  // read the tab; a navigation in between is the narrow form of the race the
+  // outbox sees on every late crop. The rectangle was measured in the old
+  // document and the host keeps only the first image, so the comment ships
+  // at once with the reason on the record: no deferred entry, no retry ladder.
+  const { ns, events, sandbox } = await bootBackground({
+    fetch: async () => ({ ok: true, status: 200, json: async () => healthBody() }),
+  })
+  sandbox.browser.tabs.get = async (tabId) => ({
+    id: tabId,
+    windowId: 1,
+    active: true,
+    url: 'https://example.com/after-redirect',
+  })
+
+  const answer = await events.onMessage.listeners[0](
+    {
+      type: 'anno.submit',
+      record: {
+        url: 'https://example.com/article',
+        title: 'Article',
+        anchor: { kind: 'region', pageRect: { x: 1, y: 2, w: 30, h: 40 }, viewportRect: { x: 1, y: 2, w: 30, h: 40 } },
+        comment: 'here',
+      },
+      cropRect: { x: 1, y: 2, w: 30, h: 40 },
+      viewport: { width: 800, height: 600, devicePixelRatio: 1 },
+    },
+    { tab: { id: 1, windowId: 1, url: 'https://example.com/article' } },
+  )
+
+  assert.equal(answer.ok, true)
+  assert.equal(answer.capture.status, 'unavailable')
+  assert.match(answer.capture.error, /after-redirect/)
+  assert.equal(answer.record.pageContext.capture.status, 'unavailable')
+  assert.equal(ns.PROTOCOL.validateRecord(answer.record).length, 0)
+  const [queued] = ns.outbox.entries()
+  assert.equal(queued.captureRequest, null, 'nothing is left to retry')
+  assert.equal(queued.captureAttempts, ns.outbox.MAX_CAPTURE_ATTEMPTS)
+})
+
 /**
  * A fetch stub that answers like a locator round plus a bridge health route.
  * Anything else is a failure, so a request the chain should not make shows up.

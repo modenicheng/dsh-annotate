@@ -241,3 +241,56 @@ test('a page that cannot answer the hide still gets its capture', async () => {
   // best-effort restore failed the same way without disturbing the result.
   assert.deepEqual(frames, ['capture'])
 })
+
+/** @param {string} url what `tabs.get` reports for tab 1 */
+async function loadCaptureShowing(url) {
+  const harness = await loadCapture()
+  harness.sandbox.browser.tabs.get = async (tabId) => ({ id: tabId, windowId: 1, active: true, url })
+  return harness
+}
+
+const REQUEST = {
+  tabId: 1,
+  windowId: 1,
+  cropRect: { x: 10, y: 20, w: 200, h: 100 },
+  viewport: { width: 1000, height: 800 },
+}
+
+test('a tab that moved on to another document is not cropped, and that is final', async () => {
+  // The outbox retries a deferred crop seconds after the click; by then the
+  // tab may have navigated (a redirect after the user switched away, an SPA
+  // route change). The frozen rectangle belongs to the old document and the
+  // host keeps only the first image a create carries, so a shot of the new
+  // page at the old coordinates would be the annotation's final - wrong -
+  // picture. No retry brings the old document back, so the outbox must ship
+  // the comment at once instead of waiting out the retry ladder.
+  const { ns, frames } = await loadCaptureShowing('https://example.com/other/page')
+
+  const result = await ns.capture.captureRequest({ ...REQUEST, url: 'https://example.com/article' })
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'document-changed')
+  assert.equal(result.retryable, false)
+  assert.match(result.error, /https:\/\/example\.com\/other\/page/)
+  assert.deepEqual(
+    frames,
+    [],
+    'no hide, no capture, no restore: the page is not disturbed for a crop that cannot be taken',
+  )
+})
+
+test('query and hash changes are still the same document for a late crop', async () => {
+  // Everywhere else a document is compared, query and hash do not count; a
+  // late crop must not be stricter than the records it belongs to.
+  const { ns } = await loadCaptureShowing('https://example.com/article?utm=1#section')
+  const result = await ns.capture.captureRequest({ ...REQUEST, url: 'https://example.com/article' })
+  assert.equal(result.ok, true)
+  assert.equal(result.meta.cropped, true)
+})
+
+test('a request without a URL (queued by an older build) is captured as before', async () => {
+  const { ns } = await loadCaptureShowing('https://example.com/other/page')
+  const result = await ns.capture.captureRequest(REQUEST)
+  assert.equal(result.ok, true)
+  assert.equal(result.meta.cropped, true)
+})

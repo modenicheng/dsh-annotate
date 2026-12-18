@@ -13,7 +13,7 @@
  *   {
  *     record,          // full normalized protocol record
  *     image,           // { b64, mime } | null  (crop, or null while deferred)
- *     captureRequest,  // { tabId, windowId, cropRect, viewport } | null
+ *     captureRequest,  // { tabId, windowId, url, cropRect, viewport } | null
  *     captureAttempts, // crops already attempted
  *     nextCaptureAt,   // epoch ms before which no new crop attempt is made
  *     enqueuedAt,      // epoch ms, keeps FIFO order across restarts
@@ -334,6 +334,16 @@
           entry.lastError = null
           ns.log.info(`outbox: late crop captured for ${id}`)
           await persist()
+        } else if (captured.retryable === false) {
+          // No retry can change this one (the tab moved on to another
+          // document, the browser refuses the capture for good): spend the
+          // budget now rather than flashing the page's layer three more times.
+          entry.captureAttempts = MAX_CAPTURE_ATTEMPTS
+          entry.captureRequest = null
+          entry.lastError = captured.error
+          entry.record = ns.capture.withNote(entry.record, { status: 'unavailable', reason: captured.error })
+          ns.log.warn(`outbox: sending ${id} without a crop: ${captured.error}`)
+          await persist()
         } else {
           entry.captureAttempts += 1
           entry.lastError = captured.error
@@ -402,6 +412,7 @@
 
   ns.outbox = {
     CAPTURE_RETRY_DELAYS_MS,
+    MAX_CAPTURE_ATTEMPTS,
     MAX_ENTRIES,
     load,
     add,

@@ -22,9 +22,11 @@ const extensionRoot = dirname(here)
 /**
  * Boot the outbox module.
  *
- * @param {{ stored?: any[], quotaFailures?: number }} [options] the persisted
- *   queue to start from, and how many times `browser.storage.local.set` fails
- *   with a quota error before it succeeds (models the shrink path).
+ * @param {{ stored?: any[], quotaFailures?: number, capture?: (request: any) => Promise<any> }} [options]
+ *   the persisted queue to start from, how many times `browser.storage.local.set`
+ *   fails with a quota error before it succeeds (models the shrink path), and
+ *   the capture seam `ns.capture.captureRequest` answers from (a tab that is
+ *   not active unless the test says otherwise).
  */
 async function loadOutbox(options = {}) {
   let stored = options.stored ?? []
@@ -76,6 +78,9 @@ async function loadOutbox(options = {}) {
         notes.push({ id: record.id, note })
         return { ...record, note }
       },
+      captureRequest:
+        options.capture ??
+        (async () => ({ ok: false, code: 'tab-not-active', retryable: true, error: 'the tab is not active' })),
     },
     net: {
       isAuthed: () => true,
@@ -202,4 +207,46 @@ test('the hard cap keeps at most MAX_ENTRIES annotations', async () => {
   }
   assert.equal(outbox.entries().length, outbox.MAX_ENTRIES)
   assert.equal(outbox.entries()[0].record.id, 'an-02', 'the oldest was dropped, not the newest')
+})
+
+/** An entry whose crop is still owed: one attempt spent, due now unless said otherwise. */
+function deferred(id, overrides = {}) {
+  return entry(id, {
+    captureRequest: { tabId: 1, url: 'https://example.com/a' },
+    captureAttempts: 1,
+    nextCaptureAt: 0,
+    ...overrides,
+  })
+}
+
+test('a final capture failure ships the annotation at once instead of retrying', async () => {
+  // `retryable: false` is the capture's verdict that no later attempt can
+  // succeed (the tab moved on to another document, the browser refuses the
+  // capture for lack of permission). The entry used to climb the whole retry
+  // ladder anyway - 21.5 s in the queue, with the page's layer flashing on
+  // every attempt - before it went out without an image.
+  const attempts = []
+  const { outbox, sentFrames, notes } = await loadOutbox({
+    stored: [deferred('an-1')],
+    capture: async (request) => {
+      attempts.push(request)
+      return { ok: false, code: 'document-changed', retryable: false, error: 'the tab moved on' }
+    },
+  })
+
+  const result = await outbox.flush({ reason: 'test' })
+
+  assert.equal(attempts.length, 1, 'one attempt, no retries')
+  assert.equal(result.sent, 1)
+  assert.deepEqual(
+    sentFrames.map((frame) => frame.record.id),
+    ['an-1'],
+  )
+  assert.equal(sentFrames[0].targetImageB64, undefined, 'it went out without an image')
+  // The note crosses the vm realm boundary; compare its fields, not prototypes.
+  const last = notes.at(-1)
+  assert.equal(last.id, 'an-1')
+  assert.equal(last.note.status, 'unavailable')
+  assert.equal(last.note.reason, 'the tab moved on')
+  assert.equal(outbox.entries().length, 0, 'acknowledged and removed like any other send')
 })

@@ -22,6 +22,8 @@
  * grant (the user must have invoked the extension for *this* tab) and the tab
  * must be the visible one. A failure is reported to the caller so the outbox
  * can retry the crop later and, in the end, send the comment without an image.
+ * A failure no retry can change - a tab that navigated away, a capture the
+ * browser refuses for good - is marked `retryable: false` and skips to the end.
  */
 ;(() => {
   const ns = globalThis.__DSH_ANNO_BG__
@@ -387,17 +389,24 @@
    *
    * Resolves with one of:
    *   { ok: true,  image: { b64, mime }, meta: { cropped, scale?, reason? } }
-   *   { ok: false, code, error }   // retryable: no image was produced
+   *   { ok: false, code, error, retryable }
+   *
+   * `retryable` says whether a later attempt can succeed. The outbox retries
+   * only while it is true: a tab that is not the visible one may become it,
+   * but a tab that moved on to another document will not come back, and the
+   * annotation ships without an image at once.
    *
    * A crop that fails technically is not a failed capture: the whole viewport
    * still carries useful context, so such errors resolve with `cropped: false`
    * and a reason. Only "no image at all" is reported as a failure.
    *
-   * @param {{ tabId?: unknown, windowId?: unknown, cropRect?: unknown, viewport?: unknown }} request
+   * @param {{ tabId?: unknown, windowId?: unknown, url?: unknown, cropRect?: unknown, viewport?: unknown }} request
+   *   `url` is the document the crop rectangle was measured in, when known.
    */
   async function captureRequest(request) {
     const tabId = Number(request?.tabId)
-    if (!Number.isInteger(tabId)) return { ok: false, code: 'bad-request', error: 'the capture request has no tab id' }
+    if (!Number.isInteger(tabId))
+      return { ok: false, code: 'bad-request', retryable: false, error: 'the capture request has no tab id' }
 
     let tab
     try {
@@ -406,6 +415,7 @@
       return {
         ok: false,
         code: 'tab-closed',
+        retryable: true,
         error: `the tab is gone, so the crop cannot be taken (${ns.describeError(error)})`,
       }
     }
@@ -413,7 +423,29 @@
       return {
         ok: false,
         code: 'tab-not-active',
+        retryable: true,
         error: 'the tab is not the visible tab in its window; the crop is retried the next time it is',
+      }
+    }
+    // A deferred crop is retried seconds after the click, and the tab may have
+    // navigated meanwhile (a redirect after the user switched away, an SPA
+    // route change). The rectangle belongs to the old document, and the host
+    // keeps only the first image a create carries, so a shot of the new page
+    // at the old coordinates would be the annotation's final - wrong -
+    // picture. Documents compare the way they do everywhere else: query and
+    // hash do not count. A request without a URL (queued by an older build)
+    // is captured as before.
+    const requestUrl = request?.url
+    if (
+      typeof requestUrl === 'string' &&
+      typeof tab.url === 'string' &&
+      !ns.PROTOCOL.sameDocument({ url: requestUrl }, tab.url)
+    ) {
+      return {
+        ok: false,
+        code: 'document-changed',
+        retryable: false,
+        error: `the tab now shows ${tab.url} instead of ${requestUrl}, so the frozen crop rectangle no longer applies`,
       }
     }
 
@@ -443,11 +475,16 @@
     } catch (error) {
       // The usual causes are a missing activeTab grant (the user did not
       // invoke the extension for this tab) and a closed window.
-      return { ok: false, code: 'capture-failed', error: ns.describeError(error) }
+      return { ok: false, code: 'capture-failed', retryable: true, error: ns.describeError(error) }
     }
     const capture = splitDataUrl(dataUrl)
     if (capture === null) {
-      return { ok: false, code: 'capture-failed', error: 'captureVisibleTab returned an unexpected payload' }
+      return {
+        ok: false,
+        code: 'capture-failed',
+        retryable: true,
+        error: 'captureVisibleTab returned an unexpected payload',
+      }
     }
 
     const rect = normalizeRect(request?.cropRect)
