@@ -49,11 +49,10 @@ async function profile() {
  * service present (the connection fence and the session controller stay
  * absent, as in a profile without them) and nothing but the profile directory
  * on disk. Returns everything it registered plus a shutdown that runs the
- * disposers in reverse order.
- * @param {string} home
+ * disposers in reverse order. `$DSH_HOME` must already point at the profile.
  * @param {{ attachments?: any }} [options]
  */
-async function mount(home, options = {}) {
+async function mount(options = {}) {
   /** @type {{ label: string | undefined, dispose: any }[]} */
   const effects = []
   /** @type {Map<string, any>} */
@@ -134,7 +133,7 @@ async function withProfile(t) {
     home,
     /** @param {{ attachments?: any }} [options] */
     async mount(options) {
-      host = await mount(home, options)
+      host = await mount(options)
       return host
     },
   }
@@ -181,4 +180,29 @@ test('shutdown awaits the store flush instead of racing the last appends', async
   await writing
   const log = await readFile(join(home, 'annotations', 'queue.jsonl'), 'utf8')
   assert.match(log, /"op":"patch"/, 'the in-flight append is on disk once shutdown has resolved')
+})
+
+test('an attachment service without saveImage is reported as such, not as a TypeError', async (t) => {
+  // `AttachmentStore` declares saveImage and readImage abstract, so nothing
+  // guarantees a mounted provider has them; this one only stores files.
+  const { mount: mountProfile } = await withProfile(t)
+  const host = await mountProfile({ attachments: { saveFile: async () => ({}) } })
+
+  const rpc = host.routes.get(WEBVIEW_RPC_PATH)?.handler
+  assert.notEqual(rpc, undefined)
+  const reply = await call(rpc, WEBVIEW_RPC_PATH, {
+    method: 'POST',
+    headers: PAGE,
+    body: JSON.stringify({
+      surface: 'host',
+      type: 'anno.submit',
+      record: record('bbbb22'),
+      targetImageB64: Buffer.from('not really a png').toString('base64'),
+    }),
+  })
+  assert.equal(reply.status, 200)
+  assert.equal(reply.body.ok, true, 'the annotation is kept; only its crop is dropped')
+  assert.equal('host' in reply.body.record, false)
+  assert.match(host.warnings.join('\n'), /no attachment service is mounted/)
+  assert.doesNotMatch(host.warnings.join('\n'), /is not a function/)
 })

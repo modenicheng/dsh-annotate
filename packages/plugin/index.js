@@ -141,8 +141,11 @@ export async function apply(ctx, config = {}) {
       logger.info?.(`annotations: ${patched.id} queued for ${sessionId}`)
     },
     saveImage: async ({ data, mediaType, name }) => {
+      // `AttachmentStore` declares saveImage abstract, so a mounted provider
+      // may lack it; for this caller that is the same "no service" as none,
+      // and a TypeError would not say so.
       const attachments = ctx.get('attachments')
-      if (attachments === undefined) throw new Error('no attachment service is mounted')
+      if (typeof attachments?.saveImage !== 'function') throw new Error('no attachment service is mounted')
       return attachments.saveImage({ data, mediaType, name })
     },
   })
@@ -247,7 +250,7 @@ export async function apply(ctx, config = {}) {
           gate: pageGate,
           readImage: async (ref) => {
             const attachments = ctx.get('attachments')
-            if (attachments === undefined) throw new Error('no attachment service is mounted')
+            if (typeof attachments?.readImage !== 'function') throw new Error('no attachment service is mounted')
             return attachments.readImage(ref)
           },
         }),
