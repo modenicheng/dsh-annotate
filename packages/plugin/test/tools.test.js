@@ -108,3 +108,41 @@ test('tool broadcasts never carry the host-only attachment reference', async () 
   const got = await tool('annotate_get').execute({ id: 'an-20261118-cccc33' })
   assert.equal(got.record.host.imageId, 'sha256:abc')
 })
+
+test('annotate_clear writes one del event per removed record and announces it once', async () => {
+  const { dir, store, tool, frames } = await fixture('clear')
+  await store.put(record('aaaa11', { state: 'resolved' }))
+  await store.put(record('bbbb22', { state: 'resolved' }))
+  await store.put(record('cccc33'))
+
+  // `deleteWhere` has already written the del events by the time it returns;
+  // a second delete per record could only ever be a no-op or a duplicate.
+  let deleteCalls = 0
+  const original = store.delete.bind(store)
+  store.delete = (id) => {
+    deleteCalls += 1
+    return original(id)
+  }
+
+  const result = await tool('annotate_clear').execute({ status: 'resolved' })
+  assert.deepEqual(result, { removed: 2 })
+  assert.equal(deleteCalls, 0, 'annotate_clear must not delete what deleteWhere already removed')
+  assert.equal(store.size, 1)
+
+  const log = (await readFile(join(dir, 'queue.jsonl'), 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  assert.deepEqual(
+    log.filter((event) => event.op === 'del').map((event) => event.id),
+    ['an-20261118-aaaa11', 'an-20261118-bbbb22'],
+  )
+  const announced = frames.filter((frame) => frame.t === 'anno.event' && frame.type === 'deleted')
+  assert.deepEqual(
+    announced.map((event) => event.record.id),
+    ['an-20261118-aaaa11', 'an-20261118-bbbb22'],
+  )
+  for (const event of announced) {
+    assert.equal(event.seq, store.seq, 'every announcement carries the seq of the batch that removed it')
+  }
+})

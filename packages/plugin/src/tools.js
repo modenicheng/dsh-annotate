@@ -381,8 +381,9 @@ export function createTools({ store, bridge }) {
           if (!Number.isNaN(before) && Date.parse(record.createdAt) >= before) return false
           return true
         })
+        // deleteWhere has already written a del event per hit — the same one
+        // delete(id) would — so only the announcement is left to do here.
         for (const record of doomed) {
-          await store.delete(record.id)
           bridge.broadcastEvent('deleted', record, store.seq)
         }
         return { removed: doomed.length }
