@@ -169,6 +169,57 @@ test('deleteWhere reaches records beyond the list window', async () => {
   assert.equal(reloaded.size, 1, 'the del events persist and fold after a restart')
 })
 
+/** @param {string} dir @param {string} id */
+async function delEvents(dir, id) {
+  const log = (await readFile(join(dir, 'queue.jsonl'), 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  return log.filter((event) => event.op === 'del' && event.id === id).length
+}
+
+test('deleteWhere and delete racing over one id append a single del event', async () => {
+  const dir = join(root, 'race-delete')
+  const store = await new AnnotationStore({ dir, logger: silent }).load()
+  await store.put(record('aaaa11'))
+  await store.put(record('bbbb22'))
+  const first = 'an-20261118-aaaa11'
+  const second = 'an-20261118-bbbb22'
+
+  // deleteWhere first: its snapshot used to be taken at call time, so a
+  // delete queued right after still saw the record and appended a second del.
+  const [removed, deleted] = await Promise.all([store.deleteWhere((item) => item.id === first), store.delete(first)])
+  assert.deepEqual(
+    removed.map((item) => item.id),
+    [first],
+  )
+  assert.equal(deleted, false, 'the record is gone by the time delete runs')
+  assert.equal(await delEvents(dir, first), 1)
+
+  // delete first: deleteWhere's snapshot must see the record already gone.
+  const [deletedFirst, removedAfter] = await Promise.all([
+    store.delete(second),
+    store.deleteWhere((item) => item.id === second),
+  ])
+  assert.equal(deletedFirst, true)
+  assert.deepEqual(removedAfter, [])
+  assert.equal(await delEvents(dir, second), 1)
+})
+
+test('a put queued ahead of deleteWhere is part of what it removes', async () => {
+  const dir = join(root, 'race-put')
+  const store = await new AnnotationStore({ dir, logger: silent }).load()
+  await store.put(record('aaaa11'))
+
+  const [, removed] = await Promise.all([store.put(record('bbbb22')), store.deleteWhere(() => true)])
+  assert.deepEqual(
+    removed.map((item) => item.id),
+    ['an-20261118-aaaa11', 'an-20261118-bbbb22'],
+    'the snapshot is taken when the batch runs, not when it was requested',
+  )
+  assert.equal(store.size, 0)
+})
+
 test('url matching is forgiving about query strings but not paths', () => {
   assert.equal(matchesUrl('https://a.test/docs?x=1#h', 'https://a.test/docs?x=2'), true)
   assert.equal(matchesUrl('https://a.test/docs', 'https://a.test/other'), false)

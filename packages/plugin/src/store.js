@@ -159,14 +159,16 @@ export class AnnotationStore {
    * @returns {Promise<AnnotationRecord[]>} the removed records
    */
   async deleteWhere(predicate) {
-    const doomed = [...this.records.values()].filter(predicate)
-    if (doomed.length === 0) return doomed
-    await this.#serialize(async () => {
+    return this.#serialize(async () => {
+      // The snapshot is taken when the batch runs, inside the serialized
+      // section. Taken at call time it would miss a put queued ahead of it, and
+      // let a delete queued right behind it append a second del for the same id.
+      const doomed = [...this.records.values()].filter(predicate)
       for (const record of doomed) {
         await this.#write({ op: 'del', id: record.id })
       }
+      return doomed
     })
-    return doomed
   }
 
   /**
@@ -174,9 +176,14 @@ export class AnnotationStore {
    * @returns {Promise<boolean>}
    */
   async delete(id) {
-    if (!this.records.has(id)) return false
-    await this.#serialize(() => this.#write({ op: 'del', id }))
-    return true
+    return this.#serialize(async () => {
+      // Checked here rather than at call time, for the same reason as
+      // deleteWhere's snapshot: a deleteWhere queued ahead may already have
+      // removed the record, and a second del for it would only be noise.
+      if (!this.records.has(id)) return false
+      await this.#write({ op: 'del', id })
+      return true
+    })
   }
 
   /**
