@@ -13,7 +13,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -26,6 +27,7 @@ import {
   parseServiceWorkerScripts,
   transformManifest,
 } from '../../../scripts/build-extension.mjs'
+import { resolveContentScriptFiles } from '../../../scripts/sync-webview-bundle.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const extensionRoot = dirname(here)
@@ -150,4 +152,23 @@ test('a manifest that already lists the shim keeps a single copy of it', async (
   const { manifest } = transformManifest(withShim)
   const copies = manifest.content_scripts[0].js.filter((path) => path === PLATFORM_SCRIPT)
   assert.equal(copies.length, 1)
+})
+
+test('the webview bundle resolves the isolated-world groups, not content_scripts[0]', async () => {
+  // The bundle is what DSH Desktop injects into the guest's main world. The
+  // MAIN-world console hook is not part of it, whichever position it holds
+  // in the manifest, so the list is selected by world rather than by index.
+  const source = await readManifest()
+  const expected = source.content_scripts[0].js.filter((path) => path !== PLATFORM_SCRIPT)
+  assert.deepEqual(await resolveContentScriptFiles(), expected)
+  assert.equal(expected.includes('src/content/console-hook.js'), false)
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-marker-manifest-'))
+  try {
+    const reordered = { content_scripts: [source.content_scripts[1], source.content_scripts[0]] }
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify(reordered), 'utf8')
+    assert.deepEqual(await resolveContentScriptFiles(dir), expected, 'a leading MAIN group is skipped')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
