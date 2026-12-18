@@ -50,7 +50,7 @@ needs is an address, not a second data path.
 A fixed-port proxy would accept the extension's upgrade, dial the real bridge,
 inject the token into a synthesized `hello`, and shuttle frames both ways. That
 is a second implementation of the same wire protocol — close codes, ping/pong,
-the 32 MiB cap, backpressure, the attachment size limits — sitting on the
+the frame-size caps, backpressure, the attachment size limits — sitting on the
 critical path, with its own failure modes and its own debugging surface. The
 token would also have to live in the proxy process, and the proxy would need a
 client check of its own (`Origin` sniffing) because it cannot be authenticated

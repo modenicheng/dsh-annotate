@@ -20,11 +20,27 @@ import WsClient from 'ws'
 
 import { createBridge } from '../src/bridge.js'
 import { AnnotationStore } from '../src/store.js'
-import { HEALTH_PATH, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_PATH } from '../src/protocol.js'
+import {
+  HEALTH_PATH,
+  LIMITS,
+  MIN_PROTOCOL_VERSION,
+  PROTOCOL_VERSION,
+  SERVER_FRAMES,
+  WS_PATH,
+  parseServerFrame,
+} from '../src/protocol.js'
 
 const TOKEN = 'bridge-test-token'
 const silent = { debug() {}, info() {}, warn() {} }
 const run = promisify(execFile)
+
+/**
+ * Every host frame the clients below receive is run through the extension's
+ * gate; anything it would refuse is collected here and fails the file, so a
+ * bridge change that outgrows `parseServerFrame` cannot land unnoticed.
+ * @type {string[]}
+ */
+const refused = []
 
 /**
  * A throwaway self-signed certificate for `127.0.0.1`, created at test time.
@@ -74,6 +90,7 @@ before(async () => {
 
 after(async () => {
   await rm(root, { recursive: true, force: true })
+  assert.deepEqual(refused, [], 'the host sent a frame the extension would refuse')
 })
 
 /**
@@ -174,6 +191,8 @@ async function openClient(runtime, { headers } = {}) {
   runtime.sockets.add(socket)
   /** @type {any[]} */
   const messages = []
+  /** @type {Set<string>} every frame type this client received, consumed or not */
+  const types = new Set()
   /** @type {Set<() => void>} */
   const waiting = new Set()
   /** @type {{ code: number, reason: string } | null} */
@@ -189,7 +208,11 @@ async function openClient(runtime, { headers } = {}) {
 
   socket.addEventListener('message', (event) => {
     const text = typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8')
-    messages.push(JSON.parse(text))
+    const frame = JSON.parse(text)
+    messages.push(frame)
+    types.add(frame.t)
+    const parsed = parseServerFrame(text)
+    if (!parsed.ok) refused.push(`${frame.t}: ${parsed.reason}`)
     wake()
   })
   socket.addEventListener('close', (event) => {
@@ -282,6 +305,7 @@ async function openClient(runtime, { headers } = {}) {
   return {
     socket,
     messages,
+    types,
     waitFor,
     expectNone,
     closed,
@@ -480,6 +504,38 @@ test('anno.create acks the assigned seq, fans out to other clients and stays ide
   await bob.expectNone((frame) => frame.t === 'anno.event')
 })
 
+test('a frame within the protocol budget is answered even above the old transport cap', async (t) => {
+  const host = await openHost(t, 'frame-budget')
+  const client = await host.client()
+  await authenticate(client)
+
+  // A crop at the per-image cap is within every field bound, so the host must
+  // acknowledge it. The transport used to accept 32 MiB on its own and close
+  // the socket with 1009 above that, which kept the protocol's budget check
+  // — sized for two such crops — from ever running on the host path.
+  const atCap = 'A'.repeat(LIMITS.imageBase64Chars)
+  client.send({ t: 'anno.create', reqId: 'cap', record: record('aaaaaa'), targetImageB64: atCap })
+  const ack = await client.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'cap', 15_000)
+  assert.equal(ack.id, 'an-20261118-aaaaaa')
+
+  // Over the whole-frame budget the protocol refuses the frame — an `error`
+  // frame, on a socket that stays usable — instead of the transport dropping it.
+  client.send({
+    t: 'anno.create',
+    reqId: 'over',
+    record: record('bbbbbb'),
+    targetImageB64: atCap,
+    viewportImageB64: atCap,
+    pad: 'B'.repeat(2 * 1024 * 1024),
+  })
+  const refused = await client.waitFor((frame) => frame.t === 'error', 15_000)
+  assert.equal(refused.code, 'protocol')
+  assert.match(refused.message, /size budget/)
+  client.send({ t: 'ping', reqId: 'still-open' })
+  await client.waitFor((frame) => frame.t === 'pong')
+  assert.equal(host.store.size, 1, 'the refused frame never reached the store')
+})
+
 test('anno.query matches the same document regardless of query string and hash', async (t) => {
   const host = await openHost(t, 'query')
   await host.store.put(record('aaaaaa', { url: 'https://example.com/docs?tab=one' }))
@@ -543,6 +599,41 @@ test('anno.mutate refuses an unknown action instead of writing a no-op patch', a
   const after = host.store.get('an-20261118-aaaaaa')
   assert.equal(after.updatedAt, before.updatedAt, 'a refused action must not touch updatedAt')
   await alice.expectNone((frame) => frame.t === 'anno.event' && frame.type === 'updated')
+})
+
+test('anno.mutate edit is bounded like create, on the socket and on the RPC path', async (t) => {
+  const host = await openHost(t, 'mutate-edit')
+  const alice = await host.client()
+  await authenticate(alice)
+  const id = 'an-20261118-aaaaaa'
+
+  alice.send({ t: 'anno.create', reqId: 'c1', record: record('aaaaaa', { comment: 'short' }) })
+  await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'c1')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm1', id, action: 'edit', comment: 'x'.repeat(LIMITS.commentChars + 1) })
+  const refused = await alice.waitFor((frame) => frame.t === 'error')
+  assert.equal(refused.code, 'protocol')
+  assert.match(refused.message, /edit/)
+  assert.equal(host.store.get(id)?.comment, 'short', 'a refused edit must not reach the store')
+  await alice.expectNone((frame) => frame.t === 'anno.event' && frame.type === 'updated')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm2', id, action: 'edit', comment: 'x'.repeat(LIMITS.commentChars) })
+  const ack = await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'm2')
+  assert.equal(ack.state, 'open')
+  assert.equal(host.store.get(id)?.comment.length, LIMITS.commentChars)
+
+  // An id that cannot be stored is a protocol error, not a missing record.
+  alice.send({ t: 'anno.mutate', reqId: 'm3', id: 'an-20261118-AAAAAA', action: 'resolve' })
+  const malformed = await alice.waitFor((frame) => frame.t === 'error')
+  assert.equal(malformed.code, 'protocol')
+  assert.match(malformed.message, /anno\.mutate\.id/)
+
+  // The webview RPC calls `mutateRecord` without going through the wire
+  // validator, so the bound is enforced there as well.
+  const direct = await host.bridge.mutateRecord({ id, action: 'edit', comment: 'y'.repeat(LIMITS.commentChars + 1) })
+  assert.equal(direct.ok, false)
+  assert.equal(direct.code, 'protocol')
+  assert.equal(host.store.get(id)?.comment.length, LIMITS.commentChars)
 })
 
 test('requestPick rejects when no browser is connected', async (t) => {
@@ -708,6 +799,54 @@ test('the upgrade handshake ignores proxy headers and an https Origin', async (t
   })
   const hello = await authenticate(client)
   assert.equal(hello.version, PROTOCOL_VERSION)
+})
+
+test('every frame the host sends has a shape the extension accepts', async (t) => {
+  // Drives each server frame type over a real socket; the client wrapper runs
+  // `parseServerFrame` on everything it receives and the `after` hook fails
+  // the file on the first frame the extension would ignore.
+  const host = await openHost(t, 'server-frames')
+  const alice = await host.client()
+  const bob = await host.client()
+  await authenticate(alice)
+  await authenticate(bob)
+
+  alice.send({ t: 'ping', reqId: 'p1' })
+  await alice.waitFor((frame) => frame.t === 'pong')
+
+  alice.send({ t: 'anno.create', reqId: 'c1', record: record('aaaaaa') })
+  await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'c1')
+  await bob.waitFor((frame) => frame.t === 'anno.event' && frame.type === 'created')
+
+  alice.send({ t: 'anno.query', reqId: 'q1' })
+  await alice.waitFor((frame) => frame.t === 'anno.query.ok' && frame.reqId === 'q1')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm1', id: 'an-20261118-aaaaaa', action: 'resolve', note: 'done' })
+  await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'm1' && frame.state === 'resolved')
+  await bob.waitFor((frame) => frame.t === 'anno.event' && frame.type === 'updated')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm2', id: 'an-20261118-aaaaaa', action: 'delete' })
+  await alice.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'm2' && frame.state === 'deleted')
+  await bob.waitFor((frame) => frame.t === 'anno.event' && frame.type === 'deleted')
+
+  alice.send({ t: 'anno.mutate', reqId: 'm3', id: 'an-20261118-bbbbbb', action: 'resolve' })
+  await alice.waitFor((frame) => frame.t === 'error' && frame.code === 'not-found')
+  alice.send({ t: 'nope', reqId: 'n1' })
+  await alice.waitFor((frame) => frame.t === 'error' && frame.code === 'protocol')
+
+  const pending = host.bridge.requestPick({ prompt: 'Which chart?', mode: 'region', timeoutMs: 5_000 })
+  const request = await bob.waitFor((frame) => frame.t === 'pick.request')
+  bob.send({ t: 'pick.result', pickId: request.pickId, ok: false, reason: 'cancelled' })
+  await pending
+  await alice.waitFor((frame) => frame.t === 'pick.cancel')
+
+  const received = new Set([...alice.types, ...bob.types])
+  assert.deepEqual(
+    SERVER_FRAMES.filter((type) => !received.has(type)),
+    [],
+    'every server frame type was exercised, so the gate was run on each',
+  )
+  assert.deepEqual(refused, [])
 })
 
 /** RFC 6455 handshake constant, kept here because only the test vector uses it. */

@@ -15,6 +15,7 @@ import {
   HELLO_TIMEOUT_MS,
   HEALTH_PATH,
   LIMITS,
+  MAX_PAYLOAD_BYTES,
   MIN_PROTOCOL_VERSION,
   PICK_TIMEOUT_MS,
   PING_INTERVAL_MS,
@@ -339,7 +340,16 @@ export function createBridge({
         patch.resolution = null
         break
       case 'edit':
-        patch.comment = String(frame.comment)
+        // The wire validator bounds the comment first; this is the second
+        // gate for the webview RPC, which calls `mutateRecord` directly.
+        if (typeof frame.comment !== 'string' || frame.comment.length > LIMITS.commentChars) {
+          return {
+            ok: false,
+            code: 'protocol',
+            error: `edit requires a comment of at most ${LIMITS.commentChars} characters`,
+          }
+        }
+        patch.comment = frame.comment
         break
       default:
         return { ok: false, code: 'protocol', error: `unknown mutate action ${String(frame.action)}` }
@@ -453,7 +463,9 @@ export function createBridge({
   function attach(webServer) {
     // `noServer` keeps the HTTP layer owned by DSH: the upgrade route decides
     // which requests become websockets, and `ws` only frames the connection.
-    const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.imageBase64Chars })
+    // The payload limit is the protocol's: a frame the protocol would refuse
+    // with an `error` frame must arrive, not die as 1009 on the framing layer.
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES })
     wss.on('connection', onConnection)
 
     const health = webServer.register({
