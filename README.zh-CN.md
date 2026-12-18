@@ -280,8 +280,11 @@ bundler、没有依赖。把它的 `manifest.json` 按上面的方法临时加�
 - **发现只发布地址，不发布机密。** 端口不是默认值的宿主用一个回环查询
   端点应答当前 origin 和进程 id；不含 token、不含标注数据，`Host` 不是
   回环地址时直接拒绝。
-- **输入有界。** 帧上限 32 MiB，记录按 `packages/protocol/src/index.js`
-  校验，库里只保存 DSH 自身附件服务接受的截图引用。
+- **输入有界。** 单张截图上限 32 MiB base64，整帧上限 65 MiB——两张截图到顶再加
+  记录本身的余量（`packages/protocol/src/index.js` 里的 `LIMITS.imageBase64Chars` /
+  `LIMITS.frameChars`）；socket 按字节接受整帧上限的两倍，超限帧会收到 `error`
+  帧而不是 1009 断连。记录按同一文件校验，库里只保存 DSH 自身附件服务接受的
+  截图引用。
 - **本地存储。** 标注都在 `$DSH_HOME` 之下；不出本机，无遥测。
 
 实际的信任边界是：能读 `$DSH_HOME/ext-bridge-token` 或能写你 profile

@@ -20,7 +20,7 @@ import WsClient from 'ws'
 
 import { createBridge } from '../src/bridge.js'
 import { AnnotationStore } from '../src/store.js'
-import { HEALTH_PATH, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_PATH } from '../src/protocol.js'
+import { HEALTH_PATH, LIMITS, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_PATH } from '../src/protocol.js'
 
 const TOKEN = 'bridge-test-token'
 const silent = { debug() {}, info() {}, warn() {} }
@@ -478,6 +478,38 @@ test('anno.create acks the assigned seq, fans out to other clients and stays ide
   assert.equal(host.store.size, 1, 'a replay must not append a second record')
   assert.equal(host.store.get('an-20261118-aaaaaa')?.comment, 'comment aaaaaa', 'a replay must not overwrite')
   await bob.expectNone((frame) => frame.t === 'anno.event')
+})
+
+test('a frame within the protocol budget is answered even above the old transport cap', async (t) => {
+  const host = await openHost(t, 'frame-budget')
+  const client = await host.client()
+  await authenticate(client)
+
+  // A crop at the per-image cap is within every field bound, so the host must
+  // acknowledge it. The transport used to accept 32 MiB on its own and close
+  // the socket with 1009 above that, which kept the protocol's budget check
+  // — sized for two such crops — from ever running on the host path.
+  const atCap = 'A'.repeat(LIMITS.imageBase64Chars)
+  client.send({ t: 'anno.create', reqId: 'cap', record: record('aaaaaa'), targetImageB64: atCap })
+  const ack = await client.waitFor((frame) => frame.t === 'anno.ack' && frame.reqId === 'cap', 15_000)
+  assert.equal(ack.id, 'an-20261118-aaaaaa')
+
+  // Over the whole-frame budget the protocol refuses the frame — an `error`
+  // frame, on a socket that stays usable — instead of the transport dropping it.
+  client.send({
+    t: 'anno.create',
+    reqId: 'over',
+    record: record('bbbbbb'),
+    targetImageB64: atCap,
+    viewportImageB64: atCap,
+    pad: 'B'.repeat(2 * 1024 * 1024),
+  })
+  const refused = await client.waitFor((frame) => frame.t === 'error', 15_000)
+  assert.equal(refused.code, 'protocol')
+  assert.match(refused.message, /size budget/)
+  client.send({ t: 'ping', reqId: 'still-open' })
+  await client.waitFor((frame) => frame.t === 'pong')
+  assert.equal(host.store.size, 1, 'the refused frame never reached the store')
 })
 
 test('anno.query matches the same document regardless of query string and hash', async (t) => {

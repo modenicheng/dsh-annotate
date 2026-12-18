@@ -318,9 +318,14 @@ by design:
   port answers one loopback lookup with its current origin and a per-process
   id; it returns no token and no annotation data, and refuses a `Host` that
   is not loopback.
-- **Bounded input.** Frames are capped at 32 MiB, records are validated
-  against `packages/protocol/src/index.js`, and the store only keeps
-  references to screenshots that DSH's own attachment service accepts.
+- **Bounded input.** One screenshot is capped at 32 MiB of base64 and a whole
+  frame at 65 MiB — two screenshots at that cap plus room for the record
+  (`LIMITS.imageBase64Chars` / `LIMITS.frameChars` in
+  `packages/protocol/src/index.js`); the socket accepts twice the frame cap in
+  bytes, so an oversized frame is refused with an `error` frame rather than a
+  1009 disconnect. Records are validated against the same file, and the store
+  only keeps references to screenshots that DSH's own attachment service
+  accepts.
 - **Local storage.** Annotations live under `$DSH_HOME`; nothing leaves the
   machine and there is no telemetry.
 

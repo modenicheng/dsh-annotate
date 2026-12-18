@@ -17,7 +17,9 @@ page states what it reads, where that goes, what it stores, and what it never do
   computed styles, or the 2–3 elements a region overlaps. On a page with saved marks the same limited
   data is read again to keep the numbered badges in place.
 - **One screenshot of the visible tab, when you send a mark**, cropped to it; if the crop fails or
-  the mark is under 4 CSS px, the whole viewport is sent instead.
+  the mark is under 4 CSS px, the whole viewport is sent instead. A screenshot is at most 32 MiB as
+  base64 and a frame at most 65 MiB; the host refuses anything larger with an error instead of
+  storing it.
 - **Uncaught page errors** — the last 10, truncated, kept in memory, sent only with a mark.
 - **Your browser's user-agent string**, in the connection handshake.
 
@@ -97,7 +99,8 @@ dsh-marker 把网页上的一段文字、一个元素或一块区域变成批注
 **发到哪里**：只发给弹窗里指向的 DSH 宿主（默认 `127.0.0.1:3080`），路径为 `/ext/anno`（批注）、
 `/ext/anno/health`（决定用 `ws://` 还是 `wss://`）、`/ext/anno/sessions`（会话列表）；开启自动发现
 且端口不是 3080 时，向 `127.0.0.1:30810–30812` 各发一次 `/ext/anno/locate`，只回地址和实例 id。截图
-只在你点发送时截取可见标签页；最近 10 条页面报错和浏览器 User-Agent（仅握手）随批注发出。代码里没有
+只在你点发送时截取可见标签页，单张不超过 32 MiB base64、整帧不超过 65 MiB，超出宿主报错拒收而不保存；
+最近 10 条页面报错和浏览器 User-Agent（仅握手）随批注发出。代码里没有
 别的目的地：无遥测、统计、崩溃上报、广告、CDN、更新服务器或备用地址；清单只授予 `127.0.0.1` 与
 `localhost` 的访问权限。
 

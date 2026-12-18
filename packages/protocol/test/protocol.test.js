@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  LIMITS,
+  MAX_PAYLOAD_BYTES,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   SESSION_CREATE_MODES,
@@ -172,6 +174,26 @@ test('the click-time snapshot survives normalization field for field', () => {
 test('a record without a snapshot stays valid, because older overlays exist', () => {
   assert.equal(normalizeRecord(record()).snapshot, undefined)
   assert.deepEqual(validateRecord(record()), [])
+})
+
+test('the frame budget sits above two screenshots at the cap, and the transport above the budget', () => {
+  // Three numbers, one contract: a conformant `anno.create` carries up to two
+  // screenshots, the frame cap must admit it, and the websocket payload cap
+  // must admit the frame — otherwise the socket dies with 1009 before the
+  // protocol can answer (the bridge test sends such a frame for real).
+  assert.ok(LIMITS.frameChars > 2 * LIMITS.imageBase64Chars)
+  assert.ok(MAX_PAYLOAD_BYTES > LIMITS.frameChars)
+  const atCap = 'A'.repeat(LIMITS.imageBase64Chars)
+  assert.equal(
+    parseClientFrame(
+      encodeFrame({ t: 'anno.create', record: record(), targetImageB64: atCap, viewportImageB64: atCap }),
+    ).ok,
+    true,
+    'two screenshots at the cap fit in one frame',
+  )
+  // The budget is inclusive, and it is checked before the JSON is.
+  assert.match(parseClientFrame('x'.repeat(LIMITS.frameChars)).reason, /not valid JSON/)
+  assert.match(parseClientFrame('x'.repeat(LIMITS.frameChars + 1)).reason, /size budget/)
 })
 
 test('client frames reject unknown types and bad payloads', () => {

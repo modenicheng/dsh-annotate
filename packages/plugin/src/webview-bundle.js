@@ -215,6 +215,14 @@ const LIMITS = {
   outerHtmlChars: 4_096,
   quoteChars: 4_000,
   imageBase64Chars: 32 * 1024 * 1024,
+  /**
+   * Whole frame, in characters, on top of the per-field bounds: two
+   * screenshots at the per-image cap plus a mebibyte for the record and
+   * JSON escaping. A frame above it is refused with an `error` frame, so the
+   * transport must accept at least this much (see `MAX_PAYLOAD_BYTES`) or it
+   * drops the socket before the protocol can answer.
+   */
+  frameChars: 2 * 32 * 1024 * 1024 + 1024 * 1024,
   listLimit: 200,
   sessionsLimit: 100,
   /** Chip label carried by a routed mention; presentation only, never identity. */
@@ -228,6 +236,19 @@ const LIMITS = {
   /** Directory entries one /ext/anno/dirs answer may carry. */
   fsEntries: 500,
 }
+
+/**
+ * Bytes the websocket transport must accept for one frame (`ws` `maxPayload`).
+ *
+ * `ws` counts bytes and closes the socket with 1009 above its limit; the
+ * protocol counts characters and answers with an `error` frame. So the
+ * transport sits above `LIMITS.frameChars` rather than at it: the base64
+ * screenshots are ASCII at one byte per character, and the record — the only
+ * part UTF-8 can inflate, up to three bytes per code unit — fits in the second
+ * half many times over. A frame the protocol refuses is thus never one the
+ * socket drops first; only a frame no conformant client sends reaches 1009.
+ */
+const MAX_PAYLOAD_BYTES = LIMITS.frameChars * 2
 
 /** Session-create workspace modes, in the order the picker offers them. */
 const SESSION_CREATE_MODES = ['default', 'existing', 'new']
@@ -648,7 +669,7 @@ function parseClientFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
     const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
-    if (text.length > LIMITS.imageBase64Chars * 2) return { ok: false, reason: 'frame exceeds the size budget' }
+    if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)
     } catch {
@@ -759,7 +780,7 @@ function sameDocument(record, url) {
   }
 }
 
-globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocolInRange, protocolCompatibleWith, WS_PATH, HEALTH_PATH, SESSIONS_PATH, SESSION_CREATE_PATH, DIRS_PATH, QUEUE_PATH, QUEUE_ACK_PATH, EVENTS_PATH, FOCUS_PATH, ITEM_PATH, IMAGE_PATH, TOKEN_FILE, DISCOVERY_APP, LOCATE_PATH, LOCATE_PORTS, LOCATE_HOST, ENDPOINT_FILE, isInstanceId, HELLO_TIMEOUT_MS, PING_INTERVAL_MS, PICK_TIMEOUT_MS, MAX_CLICK_MOVEMENT_PX, ANCHOR_KINDS, STATES, SOURCES, INTENTS, LIMITS, SESSION_CREATE_MODES, validateSessionCreateRequest, validateDirsPath, CLIENT_FRAMES, SERVER_FRAMES, newAnnotationId, newPickId, isPlainObject, isRect, validateAnchor, validateSnapshot, validateRecord, normalizeRecord, truncate, describeAnchor, ANNO_SCHEME, formatAnnoMention, parseAnnoText, parseClientFrame, parseServerFrame, encodeFrame, sameDocument }
+globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocolInRange, protocolCompatibleWith, WS_PATH, HEALTH_PATH, SESSIONS_PATH, SESSION_CREATE_PATH, DIRS_PATH, QUEUE_PATH, QUEUE_ACK_PATH, EVENTS_PATH, FOCUS_PATH, ITEM_PATH, IMAGE_PATH, TOKEN_FILE, DISCOVERY_APP, LOCATE_PATH, LOCATE_PORTS, LOCATE_HOST, ENDPOINT_FILE, isInstanceId, HELLO_TIMEOUT_MS, PING_INTERVAL_MS, PICK_TIMEOUT_MS, MAX_CLICK_MOVEMENT_PX, ANCHOR_KINDS, STATES, SOURCES, INTENTS, LIMITS, MAX_PAYLOAD_BYTES, SESSION_CREATE_MODES, validateSessionCreateRequest, validateDirsPath, CLIENT_FRAMES, SERVER_FRAMES, newAnnotationId, newPickId, isPlainObject, isRect, validateAnchor, validateSnapshot, validateRecord, normalizeRecord, truncate, describeAnchor, ANNO_SCHEME, formatAnnoMention, parseAnnoText, parseClientFrame, parseServerFrame, encodeFrame, sameDocument }
 })()
 
 // ── src/content/anchor.js ──

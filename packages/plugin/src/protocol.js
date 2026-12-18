@@ -209,6 +209,14 @@ export const LIMITS = {
   outerHtmlChars: 4_096,
   quoteChars: 4_000,
   imageBase64Chars: 32 * 1024 * 1024,
+  /**
+   * Whole frame, in characters, on top of the per-field bounds: two
+   * screenshots at the per-image cap plus a mebibyte for the record and
+   * JSON escaping. A frame above it is refused with an `error` frame, so the
+   * transport must accept at least this much (see `MAX_PAYLOAD_BYTES`) or it
+   * drops the socket before the protocol can answer.
+   */
+  frameChars: 2 * 32 * 1024 * 1024 + 1024 * 1024,
   listLimit: 200,
   sessionsLimit: 100,
   /** Chip label carried by a routed mention; presentation only, never identity. */
@@ -222,6 +230,19 @@ export const LIMITS = {
   /** Directory entries one /ext/anno/dirs answer may carry. */
   fsEntries: 500,
 }
+
+/**
+ * Bytes the websocket transport must accept for one frame (`ws` `maxPayload`).
+ *
+ * `ws` counts bytes and closes the socket with 1009 above its limit; the
+ * protocol counts characters and answers with an `error` frame. So the
+ * transport sits above `LIMITS.frameChars` rather than at it: the base64
+ * screenshots are ASCII at one byte per character, and the record — the only
+ * part UTF-8 can inflate, up to three bytes per code unit — fits in the second
+ * half many times over. A frame the protocol refuses is thus never one the
+ * socket drops first; only a frame no conformant client sends reaches 1009.
+ */
+export const MAX_PAYLOAD_BYTES = LIMITS.frameChars * 2
 
 /** Session-create workspace modes, in the order the picker offers them. */
 export const SESSION_CREATE_MODES = ['default', 'existing', 'new']
@@ -642,7 +663,7 @@ export function parseClientFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
     const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
-    if (text.length > LIMITS.imageBase64Chars * 2) return { ok: false, reason: 'frame exceeds the size budget' }
+    if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)
     } catch {

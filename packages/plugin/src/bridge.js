@@ -15,6 +15,7 @@ import {
   HELLO_TIMEOUT_MS,
   HEALTH_PATH,
   LIMITS,
+  MAX_PAYLOAD_BYTES,
   MIN_PROTOCOL_VERSION,
   PICK_TIMEOUT_MS,
   PING_INTERVAL_MS,
@@ -453,7 +454,9 @@ export function createBridge({
   function attach(webServer) {
     // `noServer` keeps the HTTP layer owned by DSH: the upgrade route decides
     // which requests become websockets, and `ws` only frames the connection.
-    const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.imageBase64Chars })
+    // The payload limit is the protocol's: a frame the protocol would refuse
+    // with an `error` frame must arrive, not die as 1009 on the framing layer.
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES })
     wss.on('connection', onConnection)
 
     const health = webServer.register({
