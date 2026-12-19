@@ -4,9 +4,10 @@
  * `src/background/outbox.js` is evaluated in a `node:vm` context with fake
  * storage. The user-facing promise is that a comment, once submitted, is never
  * silently lost — these tests pin the three mechanics behind it: `add` is
- * idempotent by record id, a flush sends in FIFO order and waits for each ack,
- * and a quota error sheds the oldest crops (then the oldest annotations)
- * instead of dropping the write.
+ * idempotent by record id, a flush sends ready entries in FIFO order and
+ * waits for each ack (an entry waiting on its crop retry is skipped, not
+ * waited for), and a quota error sheds the oldest crops (then the oldest
+ * annotations) instead of dropping the write.
  */
 
 import assert from 'node:assert/strict'
@@ -249,4 +250,70 @@ test('a final capture failure ships the annotation at once instead of retrying',
   assert.equal(last.note.status, 'unavailable')
   assert.equal(last.note.reason, 'the tab moved on')
   assert.equal(outbox.entries().length, 0, 'acknowledged and removed like any other send')
+})
+
+test('a crop that is not due yet does not hold back the annotations behind it', async () => {
+  // A late crop is retried on a schedule (1.5, 5, then 15 s), and the flush
+  // used to stop at the first entry whose retry time had not come, to keep
+  // the wire in strict queue order. One annotation whose tab was in the
+  // background then sat in front of every ready one for up to 21.5 s.
+  const attempts = []
+  const { outbox, sentFrames } = await loadOutbox({
+    stored: [deferred('an-1', { nextCaptureAt: Date.now() + 60_000 }), entry('an-2')],
+    capture: async (request) => {
+      attempts.push(request)
+      return { ok: true, image: { b64: 'aGVsbG8=', mime: 'image/png' }, meta: { cropped: true } }
+    },
+  })
+
+  const first = await outbox.flush({ reason: 'test' })
+
+  assert.deepEqual(
+    sentFrames.map((frame) => frame.record.id),
+    ['an-2'],
+    'the ready entry went out at once',
+  )
+  assert.equal(first.sent, 1)
+  assert.equal(first.remaining, 1)
+  assert.deepEqual(attempts, [], 'no attempt is spent on a retry that is not due')
+  const [waiting] = outbox.entries()
+  assert.equal(waiting.record.id, 'an-1')
+  assert.equal(waiting.captureAttempts, 1, 'the schedule is untouched')
+
+  // Once the retry time has passed, the next pass takes the crop and sends it.
+  waiting.nextCaptureAt = 0
+  const second = await outbox.flush({ reason: 'test' })
+  assert.equal(second.sent, 1)
+  assert.deepEqual(
+    sentFrames.map((frame) => frame.record.id),
+    ['an-2', 'an-1'],
+    'the deferred entry follows once its crop is in',
+  )
+  assert.equal(sentFrames[1].targetImageB64, 'aGVsbG8=')
+  assert.equal(outbox.entries().length, 0)
+})
+
+test('a failed crop waiting for its retry does not hold back the annotations behind it', async () => {
+  // The other way an entry ends up "not due": its attempt just failed with a
+  // retryable error (the tab was not the visible one) and the next one was
+  // scheduled. Stopping there delayed the ready entries behind it by the same
+  // ladder.
+  const { outbox, sentFrames } = await loadOutbox({
+    stored: [deferred('an-1'), entry('an-2')],
+    capture: async () => ({ ok: false, code: 'tab-not-active', retryable: true, error: 'the tab is not active' }),
+  })
+
+  const result = await outbox.flush({ reason: 'test' })
+
+  assert.deepEqual(
+    sentFrames.map((frame) => frame.record.id),
+    ['an-2'],
+    'the ready entry went out in the same pass',
+  )
+  assert.equal(result.sent, 1)
+  assert.equal(result.remaining, 1)
+  const [waiting] = outbox.entries()
+  assert.equal(waiting.record.id, 'an-1')
+  assert.equal(waiting.captureAttempts, 2, 'one attempt was spent and the next is scheduled')
+  assert.equal(waiting.nextCaptureAt > Date.now(), true)
 })

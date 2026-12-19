@@ -274,6 +274,12 @@
   /**
    * Flush the queue in order. Concurrent callers share one run; a queue that
    * grew during the run is drained before the promise settles.
+   *
+   * "In order" holds for the entries a pass sends, not for the pass itself:
+   * an entry whose crop retry is not due yet, or just failed and got a new
+   * retry time, is left for the timer and the entries behind it go out. A
+   * tab that is in the background must not hold every later comment for the
+   * 21.5 s of its retry ladder.
    * @param {{ reason?: string }} [options]
    */
   function flush(options = {}) {
@@ -320,7 +326,7 @@
         const wait = Math.max(0, entry.nextCaptureAt - Date.now())
         if (wait > 0) {
           scheduleFlushLater(wait)
-          break // keep FIFO order
+          continue // its turn comes with the timer; the queue behind it moves on
         }
         const captured = await ns.capture.captureRequest(entry.captureRequest)
         if (captured.ok === true) {
@@ -354,7 +360,7 @@
             await persist()
             ns.log.info(`outbox: crop for ${id} failed (${captured.error}); retrying in ${delay} ms`)
             scheduleFlushLater(delay)
-            break
+            continue // retried by the timer; the queue behind it moves on
           }
           entry.record = ns.capture.withNote(entry.record, { status: 'unavailable', reason: captured.error })
           ns.log.warn(`outbox: sending ${id} without a crop: ${captured.error}`)
@@ -377,8 +383,8 @@
       sent += 1
       ns.log.debug(`outbox: sent ${id} (${reason})`)
 
-      // 3. Wait for the ack before the next entry, so the host sees the queue
-      //    in submission order.
+      // 3. Wait for the ack before the next entry, so the host sees the
+      //    entries of this pass in queue order.
       try {
         await ns.routing.waitForAck(reqId, ACK_TIMEOUT_MS)
       } catch (error) {
