@@ -22,14 +22,14 @@ repository safe to publish.
   `.editorconfig`.
 - Biome config and pinned formatter/linter; local hooks for Conventional
   Commits and pre-commit checks.
-- CI: Node 22 and 24 on `ubuntu-latest`, sync check, syntax check, tests,
+- CI: Node 22, 24, and 26 on `ubuntu-latest`, sync check, syntax check, tests,
   Biome check, and a manifest validation job.
 
 **Acceptance criteria**
 
 - `node scripts/check-sync.mjs` passes and fails on a deliberately drifted
   copy.
-- `node --test "packages/*/test/*.test.js"` passes on Node 22 and Node 24 on
+- `node --test "packages/*/test/*.test.js"` passes on Node 22, 24, and 26 on
   Windows and Linux.
 - A commit with an invalid subject is rejected by the `commit-msg` hook; a
   valid one passes.

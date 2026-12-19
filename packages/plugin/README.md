@@ -28,7 +28,7 @@ install; Web profile verified against 0.2.2-rc.5 and 0.3.0-rc.4, including
 requests that carry the extension's Origin) and the Node.js that DSH release
 requires — its own `engines.node`: `>=24.9.0` for 0.2.2, `^24.22.3 || >=26.13.1`
 for 0.3.0. This package's `engines.node >= 22` states what its own code needs
-and what CI tests (Node 22 and 24); it never lowers the DSH requirement. The
+and what CI tests (Node 22, 24, and 26); it never lowers the DSH requirement. The
 bridge binds to loopback only; there is no extra daemon and no extra port
 beyond the DSH webserver it attaches to.
 
