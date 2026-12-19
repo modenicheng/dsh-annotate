@@ -7228,6 +7228,17 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
   const SHORTCUT_DEFAULT = SHORTCUT_API && SHORTCUT_API.DEFAULT ? SHORTCUT_API.DEFAULT : 'Alt+Shift+A'
   const document = global.document
   const REHYDRATE_INTERVAL_MS = 250 // ≤ 4 re-anchor passes per second
+  /**
+   * How long a pin waits before its whole-document search runs again. That
+   * search — a text index of the whole body, `anchor.js#textIndexOf` — is the
+   * most expensive thing a re-anchor pass does, and a pin (a placement with no
+   * node) is stale by definition (`hydrator.js#isFresh`), so without a floor a
+   * page that keeps mutating pays for it on every tick for as long as one
+   * annotation stays a pin. The wait caps the frequency, never the effort: the
+   * text coming back later still upgrades the pin, and every `mode: 'all'`
+   * pass (a route refresh, a records broadcast) searches at once.
+   */
+  const PIN_REANCHOR_BACKOFF_MS = 2_000
   // Route changes share the hydrator's coalescing budget: an SPA router can
   // push several history entries while settling on a view, and each refresh
   // clears the page's marks before re-querying.
@@ -7302,6 +7313,8 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     countsSignature: '',
     /** Record ids whose highlights are painted on the page right now; '' when none. */
     markedSignature: '',
+    /** `Date.now()` of the last pass that re-resolved the page; gates a pin's next search. */
+    pinResolvedAt: 0,
     clearing: false,
     /** The URL the currently loaded annotations belong to. */
     routeUrl: '',
@@ -7613,6 +7626,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     }
     const records = orderedRecords()
     const signature = records.map((record) => record.id).join('|')
+    const now = Date.now()
     // Re-resolve when the page or the record set changed, when a placement went
     // stale, or when the marks on the page are not the ones these records want.
     const repaint =
@@ -7621,7 +7635,14 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       state.placements.size !== records.length ||
       records.some((record) => {
         const placement = state.placements.get(record.id)
-        return !placement || !ns.hydrate.isFresh(placement)
+        if (!placement) return true
+        if (ns.hydrate.isFresh(placement)) return false
+        // A node the page detached is searched for on the very next tick. A
+        // pin has no node because the last search already swept the whole
+        // document, so it waits for the backoff instead of sweeping again on
+        // every mutation; see `PIN_REANCHOR_BACKOFF_MS`.
+        if (!placement.target) return now - state.pinResolvedAt >= PIN_REANCHOR_BACKOFF_MS
+        return true
       })
     if (repaint) {
       withObserverPaused(() => ns.hydrate.clearMarks())
@@ -7632,6 +7653,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       for (const id of [...state.placements.keys()]) {
         if (!state.records.has(id)) state.placements.delete(id)
       }
+      state.pinResolvedAt = now
     }
     const items = badgeItems()
     ui.setBadges(items)
