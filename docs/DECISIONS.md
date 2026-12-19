@@ -429,8 +429,23 @@ Session the user is not looking at is never written. A composer that is busy
 already carries is acknowledged rather than inserted twice, so a lost
 acknowledgement repairs itself instead of duplicating. The write replaces the
 document, so the caret lands at the end of it — acceptable because appending is
-the only thing being asked for, and because it happens on mount rather than
-during typing.
+the only thing being asked for.
+
+**Guarded (2026-12-19).** The dock's pulls are serialized — one queue read in
+flight, and a request that arrives meanwhile (the mount and the stream's `open`
+ask within the same tick) becomes one deferred read after it — and the write is
+abandoned whole, nothing written and nothing acknowledged, when
+`inputActions.captureInsertion().draftRev` shows the editor has moved past the
+`input` snapshot the plan was composed from. Both guards answer the same
+weakness: the plan is composed from the `input` React last committed, while
+`setDraft` is a wholesale replacement with no compare-and-swap of its own. Two
+reads answering out of order could compose the later plan from a snapshot that
+predated the earlier write's chip and overwrite it with its entry already
+acknowledged; a keystroke landing during a read was overwritten the same way.
+`captureInsertion` is the one verb on the actions face that reads the editor
+synchronously, so its `draftRev` is the guard; a `setDraft` that takes a
+revision is the thing to ask DSH for. A dock unmounting mid-read writes
+nothing.
 
 **Verified** on a live `dsh web` (3099): a routed annotation produced
 ``@ 批注 · “chip delivery”`` in the editor as one atomic chip, sending it put the

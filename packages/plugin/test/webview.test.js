@@ -19,9 +19,9 @@ import {
   createWebviewRpcHandler,
   defaultBundleLoader,
 } from '../src/webview.js'
+import { loadClient } from './client-harness.js'
 
 const VALID_TOKEN = 'b'.repeat(64)
-const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 function sampleElementRecord(overrides = {}) {
   return {
@@ -77,52 +77,7 @@ function invokeRoute(route, { method = 'GET', headers = {}, body = '' } = {}) {
   })
 }
 
-function loadClientModule({
-  protocol = 'dsh-app:',
-  userAgent = 'Mozilla/5.0',
-  vars = {},
-  darkAttr = false,
-  fetch,
-} = {}) {
-  let loaded = null
-  const sandbox = {
-    window: {
-      location: { protocol, origin: `${protocol}//app` },
-      navigator: { userAgent },
-      __ModuleLoader__: {
-        load(mod) {
-          loaded = mod.factory(() => ({ createElement: () => ({}) }))
-        },
-      },
-      // DSH defines its --dsw-alias-* palette on <body>; only that element
-      // reports the palette here, so a reader pointing at <html> gets nothing.
-      getComputedStyle: (element) => ({
-        getPropertyValue: (name) => (element === sandbox.document.body ? vars[name] || '' : ''),
-      }),
-    },
-    document: {
-      documentElement: {},
-      body: {
-        hasAttribute: (attr) => attr === 'data-ds-dark-theme' && darkAttr,
-      },
-    },
-    console,
-    setTimeout: (fn, ms) => {
-      const t = setTimeout(fn, ms)
-      t.unref?.()
-      return t
-    },
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    Buffer,
-    ...(fetch ? { fetch } : {}),
-  }
-  return readFile(new URL('../client.js', import.meta.url), 'utf8').then((clientSource) => {
-    vm.runInNewContext(clientSource, sandbox)
-    return loaded
-  })
-}
+const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 function createFakeDomContext() {
   class FakeElement {
@@ -292,7 +247,7 @@ test('defaultBundleLoader works from a standalone npm-installed package layout w
     assert.ok(res.text.includes('--hud-top: 12px;'))
 
     // Boot the served bundle in an extension-less VM with the nonce guest bootstrap.
-    const client = await loadClientModule()
+    const client = await loadClient()
     const nonce = 'nonce-test-1234567890'
     const hostKey = `__dsh_anno_h_${nonce}`
     const ctx = createFakeDomContext()
@@ -450,7 +405,7 @@ test('D24 nudge + pull: bridge.activePicks and coordinator forwardHostEvent pull
     assert.equal(nudges.length, 1)
     assert.deepEqual(Object.keys(nudges[0]).sort(), ['pickId', 't'])
 
-    const client = await loadClientModule()
+    const client = await loadClient()
     const coordinator = client.createSurfaceCoordinator({
       sendRpc: (msg, meta) => rpc({ ...msg, surface: meta?.surface }),
     })
@@ -492,7 +447,7 @@ test('D24 nudge + pull: bridge.activePicks and coordinator forwardHostEvent pull
 })
 
 test('captureWebviewTargetImage captures PNG base64 via webview.capturePage and degrades gracefully on failure', async () => {
-  const client = await loadClientModule()
+  const client = await loadClient()
   let seenRect = null
   const shotFromDataUrl = await client.captureWebviewTargetImage(
     {
@@ -534,20 +489,20 @@ test('captureWebviewTargetImage captures PNG base64 via webview.capturePage and 
 })
 
 test('client isDshDesktopHost only matches dsh-app:// and readHostThemeTokens maps body --dsw-* tokens and charcoal fallback', async () => {
-  const desktop = await loadClientModule({ protocol: 'dsh-app:', userAgent: 'Mozilla/5.0' })
+  const desktop = await loadClient({ protocol: 'dsh-app:', userAgent: 'Mozilla/5.0' })
   assert.equal(desktop.isDshDesktopHost(), true)
   // On DSH Desktop without --dsw-* tokens, falls back to DSH neutral charcoal.
   assert.equal(desktop.readHostThemeTokens()['--chrome-solid'], '#18181b')
 
   // Regular Electron or web browser is NOT treated as DSH Desktop host.
-  const otherElectron = await loadClientModule({
+  const otherElectron = await loadClient({
     protocol: 'http:',
     userAgent: 'Mozilla/5.0 Electron/33.0.0 Chrome/130.0',
   })
   assert.equal(otherElectron.isDshDesktopHost(), false)
   assert.deepEqual(JSON.parse(JSON.stringify(otherElectron.readHostThemeTokens())), {})
 
-  const themed = await loadClientModule({
+  const themed = await loadClient({
     protocol: 'dsh-app:',
     vars: {
       '--dsw-alias-bg-layer-1': '#ffffff',
@@ -565,7 +520,7 @@ test('client isDshDesktopHost only matches dsh-app:// and readHostThemeTokens ma
 })
 
 test('client createSurfaceCoordinator unifies numbering, composer mutex, mode sync, navigation reset, and blocks guest privilege escalation', async () => {
-  const loaded = await loadClientModule()
+  const loaded = await loadClient()
   const rpcCalls = []
   const coordinator = loaded.createSurfaceCoordinator({
     sendRpc: async (msg, meta) => {
@@ -684,7 +639,7 @@ test('client createSurfaceCoordinator unifies numbering, composer mutex, mode sy
 })
 
 test('embedded guest bundle right-click shows dual entries, yields to editable/<webview>, and quick-sends element', async () => {
-  const client = await loadClientModule()
+  const client = await loadClient()
   const bundle = await defaultBundleLoader()
   const nonce = 'nonce-ctx-test'
   const hostKey = `__dsh_anno_h_${nonce}`
@@ -773,7 +728,7 @@ test('embedded guest bundle right-click shows dual entries, yields to editable/<
 })
 
 test('guest bootstrap hardening blocks nonce derivation, setter-trap capture, and chrome.runtime spoofing', async () => {
-  const client = await loadClientModule()
+  const client = await loadClient()
   const bundle = await defaultBundleLoader()
 
   // (a) Independent hostKey and nonce + non-configurable hostKey
@@ -1008,7 +963,7 @@ test('anno.pick.result persists record, enforces guestUrl/sessionId strip, rejec
     assert.equal(settled.record.id, valid.record.id)
 
     // Coordinator routes subsequent pick.nudge(cancelled: true) only to OTHER surfaces, not the answering one.
-    const loaded = await loadClientModule()
+    const loaded = await loadClient()
     const hostInbox = []
     const guest1Inbox = []
     const guest2Inbox = []
@@ -1041,7 +996,7 @@ test('anno.pick.result persists record, enforces guestUrl/sessionId strip, rejec
 
 test('sendWebviewRpc overwrites forged guestUrl when meta.guestUrl is empty', async () => {
   const sentBodies = []
-  const client = await loadClientModule({
+  const client = await loadClient({
     protocol: 'dsh-app:',
     fetch: async (_url, init) => {
       sentBodies.push(JSON.parse(String(init?.body || '{}')))

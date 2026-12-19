@@ -16,12 +16,13 @@
 - `GET /ext/anno/sessions` —— 目标选择器的会话目录，`defaultSessionId` 跟随网页里正在看的会话。桥接 token 走 `Authorization: Bearer` 或 `x-anno-token` header，不接受查询串（避免落入访问日志）。
 - `POST /ext/anno/session-create` —— 把一条批注投进新开的会话（默认 / 指定 / 新建工作区三种模式），token 同样只走 header；网页端「发送到新会话」用它。
 - `GET /ext/anno/dirs?path=…` —— 「新建工作区」模式浏览宿主目录（一层、仅目录、跳过符号链接、有界；空 `path` 返回主目录与盘符根），token 同样只走 header；旧版宿主没有这条路由，扩展自动回退到锚点选择。
-- 下面五条只服务宿主自己的页面（要求 `sec-fetch-site: same-origin`），扩展永远看不到它们：
+- 下面几条只服务宿主自己的页面（网页 GUI 与 DSH Desktop 的宿主渲染进程），扩展永远看不到它们。门控是 `pageGate`：宿主有 Connection 服务时走它自己的 Host/Origin 围栏与会话认证（401/403），没有时回退为要求 `sec-fetch-site: same-origin`；DSH 0.3 还在所有路由前先跑宿主源围栏，页面路由留在它后面。
   - `POST /ext/anno/focus` —— 网页汇报它当前显示的会话。
   - `GET /ext/anno/queue?session=…` / `POST /ext/anno/queue/ack` —— 待插入编辑框的引用。
   - `GET /ext/anno/events` —— 服务端事件流（SSE）：告诉页面「这个会话有新东西了」，只带会话 id，不带正文；页面据此立刻去读队列，读不到也不会丢。
   - `GET /ext/anno/item?id=…` —— 一条批注的展示投影（chip hover 卡片用）。
   - `GET /ext/anno/image?id=…` —— 那条批注的裁剪截图 PNG。
+  - `GET /ext/anno/webview/bundle.js` / `POST /ext/anno/webview/rpc` —— DSH Desktop 专用：注入嵌入 `<webview>` 的批注脚本包，以及宿主页面代各个 guest 转发的 RPC（guest 自己从不直接访问宿主）。
 
 ## 工具
 
