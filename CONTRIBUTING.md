@@ -125,3 +125,9 @@ Keep the change focused, add or update tests for behaviour, and make sure
 `pnpm run check` passes locally (or say plainly which command you could not
 run). By contributing you agree to license your work under the MIT license in
 [LICENSE](LICENSE).
+
+A change to the plugin's webserver routes should also be exercised against a
+real `dsh web`: `node scripts/smoke-origin.mjs http://127.0.0.1:3080` sends the
+extension's requests with the extension Origin, and `node scripts/smoke-ws.mjs`
+walks the bridge ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.11; CI runs
+both on demand against the released hosts).
