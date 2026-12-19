@@ -10,21 +10,30 @@
  * socket cannot reach a plain local host). Both are pure functions of the tree,
  * so they are checked here; the artifact itself is checked by
  * `node scripts/build-extension.mjs && node scripts/check-manifest.mjs dist/chromium`.
+ *
+ * The third rule is what ships: the copy follows a top-level whitelist, so a
+ * stray file in the source tree stays out of the zip, and a new top-level entry
+ * cannot be forgotten. The same tests pin the whitelist against the real tree.
  */
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 import {
+  PACKAGE_DIRECTORIES,
+  PACKAGE_FILES,
   PLATFORM_SCRIPT,
   SERVICE_WORKER,
   compareServiceWorkerScripts,
+  copyPackagedTree,
   expectedServiceWorkerScripts,
+  isPackaged,
   parseServiceWorkerScripts,
+  strayFiles,
   transformManifest,
 } from '../../../scripts/build-extension.mjs'
 import { resolveContentScriptFiles } from '../../../scripts/sync-webview-bundle.mjs'
@@ -43,6 +52,159 @@ async function readManifest() {
 function plain(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 }
+
+/**
+ * Write a small source tree: the shipped entries plus the development material
+ * and local debris a working copy accumulates. Returns the files it wrote.
+ * @param {string} root
+ * @param {Record<string, string>} files relative path → content
+ */
+async function writeTree(root, files) {
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true })
+    await writeFile(join(root, path), content, 'utf8')
+  }
+}
+
+/**
+ * Every file below `directory`, `/`-separated and relative — an independent
+ * walk, not the one the copy uses.
+ * @param {string} directory
+ * @param {string} [prefix]
+ * @returns {Promise<string[]>}
+ */
+async function walk(directory, prefix = '') {
+  /** @type {string[]} */
+  const files = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+    if (entry.isDirectory()) files.push(...(await walk(join(directory, entry.name), path)))
+    else files.push(path)
+  }
+  return files.sort()
+}
+
+test('only the whitelisted top-level entries ship, minus droppings inside them', () => {
+  assert.deepEqual([...PACKAGE_DIRECTORIES], ['_locales', 'assets', 'icon', 'src'])
+  assert.deepEqual([...PACKAGE_FILES], ['manifest.json'])
+
+  for (const shipped of [
+    'manifest.json',
+    'src',
+    'src/background/main.js',
+    '_locales/en/messages.json',
+    'icon/icon.svg',
+  ]) {
+    assert.equal(isPackaged(shipped.split('/')), true, `${shipped} ships`)
+  }
+  for (const stray of [
+    '',
+    'test',
+    'package.json',
+    'amo-metadata.json',
+    'test/build.test.js',
+    'dist/firefox/manifest.json',
+    'web-ext-artifacts/dsh-marker-firefox-1.1.1.zip',
+    'dsh-marker-firefox-1.1.1.xpi',
+    '.tmp-capture.js',
+    'debug.log',
+    '.DS_Store',
+    'src/.tmp-capture.js',
+    'src/content/.DS_Store',
+    'src/debug.log',
+    'README.md',
+    'node_modules/ws/index.js',
+  ]) {
+    assert.equal(isPackaged(stray.split('/')), false, `${stray} stays out`)
+  }
+  assert.equal(isPackaged([]), false, 'the empty path is nothing')
+})
+
+test('the copy leaves development material and local debris behind', async () => {
+  const source = await mkdtemp(join(tmpdir(), 'dsh-marker-build-src-'))
+  const target = await mkdtemp(join(tmpdir(), 'dsh-marker-build-out-'))
+  try {
+    await writeTree(source, {
+      'manifest.json': '{}',
+      'src/background/main.js': '// shipped',
+      'src/content/.DS_Store': 'finder droppings',
+      'src/content/.tmp-draft.js': 'not source',
+      'assets/icons/send.svg': '<svg/>',
+      '_locales/en/messages.json': '{}',
+      'package.json': '{}',
+      'amo-metadata.json': '{}',
+      'test/build.test.js': '// test',
+      'web-ext-artifacts/old.zip': 'zip',
+      'dsh-marker-1.1.1.xpi': 'xpi',
+      '.tmp-notes.js': 'scratch',
+      'debug.log': 'log',
+      '.DS_Store': 'finder',
+    })
+    const written = await copyPackagedTree(source, target)
+    assert.deepEqual(written.sort(), [
+      '_locales/en/messages.json',
+      'assets/icons/send.svg',
+      'manifest.json',
+      'src/background/main.js',
+    ])
+    assert.deepEqual(await walk(target), written, 'the directory holds exactly what was reported')
+  } finally {
+    await rm(source, { recursive: true, force: true })
+    await rm(target, { recursive: true, force: true })
+  }
+})
+
+test('the stray-file check names everything the whitelist would not have written', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'dsh-marker-build-dist-'))
+  try {
+    await writeTree(built, {
+      'manifest.json': '{}',
+      'src/background/main.js': '// shipped',
+      'test/build.test.js': '// test',
+      'package.json': '{}',
+      'web-ext-artifacts/old.zip': 'zip',
+    })
+    assert.deepEqual(await strayFiles(built), ['package.json', 'test/build.test.js', 'web-ext-artifacts/old.zip'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test('the whitelist covers the real source tree and nothing else is left to classify', async () => {
+  // A top-level entry that is neither shipped nor known development material
+  // would be dropped silently: a new directory (say `fonts/`) must be added to
+  // the whitelist, and a new development file to this list, consciously.
+  const entries = (await readdir(extensionRoot)).sort()
+  assert.deepEqual(
+    entries.filter((name) => isPackaged([name])),
+    ['_locales', 'assets', 'icon', 'manifest.json', 'src'],
+  )
+  assert.deepEqual(
+    entries.filter((name) => !isPackaged([name])),
+    ['amo-metadata.json', 'package.json', 'test'],
+  )
+
+  // Regression floor for the release artifact: the four trees ship whole (minus
+  // droppings), so the copy of the real tree is the independent walk of them.
+  const out = await mkdtemp(join(tmpdir(), 'dsh-marker-build-real-'))
+  try {
+    const written = await copyPackagedTree(extensionRoot, out)
+    const expected = []
+    for (const directory of PACKAGE_DIRECTORIES) {
+      expected.push(
+        ...(await walk(join(extensionRoot, directory), directory)).filter(
+          (path) => !/(^|\/)(\.DS_Store|\.tmp-[^/]*|[^/]*\.log)$/.test(path),
+        ),
+      )
+    }
+    expected.push('manifest.json')
+    assert.deepEqual(written.sort(), expected.sort())
+    assert.ok(written.length >= 49, `the build still packages the whole extension (${written.length} files)`)
+    assert.deepEqual(await walk(out), written.sort(), 'the built tree is exactly the reported list')
+  } finally {
+    await rm(out, { recursive: true, force: true })
+  }
+})
 
 test('the service worker imports the manifest background order, shim first', async () => {
   const manifest = await readManifest()

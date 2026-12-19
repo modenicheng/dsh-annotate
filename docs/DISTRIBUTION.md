@@ -302,8 +302,11 @@ Build both extension targets from one source tree with a small
 `scripts/build-extension.mjs` that copies the shared files and writes the
 target's `manifest.json` — the same "generated, committed, checked in CI"
 pattern as `sync-protocol.mjs` (D3), not a bundler (D1). Each target directory
-must exclude `package.json`, `test/`, and `dist/`; `web-ext build` will
-otherwise ship them.
+is copied from a whitelist — `manifest.json` plus the `_locales/`, `assets/`,
+`icon/`, and `src/` trees — so `package.json`, `test/`, `dist/`, and any local
+build debris (`web-ext-artifacts/`, `*.xpi`, `.tmp-*`) stay out; the release
+pipeline re-checks the built directories with `build-extension.mjs --verify`
+before zipping (§4.10).
 
 Phase 1 (the tag build) produces both zips and `checksums.txt` and attaches them
 to the **draft** release. The store job downloads those files and submits the
