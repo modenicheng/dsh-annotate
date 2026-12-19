@@ -6,7 +6,8 @@
  * (`content-harness.js`) so `isFresh`, `resolveAll` and the document text
  * index behave as they do in the page, and counts how often that index is
  * built (`createTreeWalker` is its only door). The realm's clock belongs to
- * the test, because the pin backoff is measured against `Date.now()`.
+ * the test, because the pin backoff is measured against `Date.now()`. The
+ * real `shortcut.js` rides along so the keydown path can be counted too.
  *
  * Objects the scripts hand back live in the vm realm: compare them through
  * `plain()` (a foreign-realm object never deep-equals one of ours) and match
@@ -65,8 +66,11 @@ function emptiedDocument() {
 function createUi() {
   /** The last badge list, as `main.js` handed it over. */
   let badges = []
+  /** The last HUD state, whose `visible` mirrors annotation mode. */
+  let hud = { visible: false }
   const ui = {
     badges: () => badges,
+    hudVisible: () => hud.visible === true,
     STRINGS: { en: {} },
     pickLanguage: () => 'en',
     create: () => ui,
@@ -74,7 +78,9 @@ function createUi() {
     setBadges(items) {
       badges = items
     },
-    setHud() {},
+    setHud(options) {
+      hud = options
+    },
     setHidden() {},
     setHover() {},
     setMarquee() {},
@@ -118,6 +124,8 @@ async function bootMain({ document, records = [] }) {
   const runs = []
   /** The runtime message listener `main.js` registered. */
   let runtimeListener = null
+  /** The `storage.onChanged` listener `main.js` registered. */
+  let storageListener = null
   /** How many text indexes the scripts built. */
   let walkers = 0
   const createTreeWalker = document.createTreeWalker
@@ -182,7 +190,11 @@ async function bootMain({ document, records = [] }) {
       },
       storage: {
         local: { get: () => Promise.resolve({}), set: () => Promise.resolve(undefined) },
-        onChanged: { addListener() {} },
+        onChanged: {
+          addListener(listener) {
+            storageListener = listener
+          },
+        },
       },
     },
   }
@@ -232,6 +244,10 @@ async function bootMain({ document, records = [] }) {
     walkers: () => walkers,
     /** Deliver a background message the way `runtime.onMessage` would. */
     receive: (message) => runtimeListener(message),
+    /** Deliver a popup write of `anno.prefs` the way `storage.onChanged` would. */
+    prefs: (next) => storageListener({ 'anno.prefs': { newValue: next } }, 'local'),
+    /** Whether annotation mode is on, as the HUD was last told. */
+    active: () => ui.hudVisible(),
     /** The page rects of the badges `main.js` last handed the overlay. */
     badgeRects: () => plain(ui.badges().map((item) => item.pageRect)),
     /** Deliver an event to the window listeners registered for `type`. */
@@ -295,4 +311,42 @@ test('a records broadcast searches at once, backoff or not', async () => {
   const afterBroadcast = harness.walkers()
   harness.tick()
   assert.equal(harness.walkers(), afterBroadcast, 'the backoff restarts from that pass')
+})
+
+// ── the shortcut spec ───────────────────────────────────────────────────────
+
+test('the shortcut spec is parsed when preferences change, never on a keydown', async () => {
+  const { document } = emptiedDocument()
+  const harness = await bootMain({ document })
+  const shortcut = harness.sandbox.__DSH_SHORTCUT__
+  assert.ok(shortcut, 'the real shortcut module is loaded')
+  // `matches` parses its spec through a closure, invisible from here, so the
+  // keydown path is pinned to `fromEvent` outright: any `matches` call on it
+  // would be the re-parse this test is about.
+  const calls = { parsed: 0, matched: 0 }
+  const normalize = shortcut.normalize
+  shortcut.normalize = (value) => {
+    calls.parsed += 1
+    return normalize(value)
+  }
+  shortcut.matches = () => {
+    calls.matched += 1
+    return false
+  }
+
+  harness.fire('keydown', { code: 'KeyA', key: 'A', altKey: true, shiftKey: true })
+  assert.equal(harness.active(), true, 'the default combination enters annotation mode')
+  harness.fire('keydown', { code: 'KeyA', key: 'A', altKey: true, shiftKey: true })
+  assert.equal(harness.active(), false, 'and leaves it again')
+  assert.deepEqual(calls, { parsed: 0, matched: 0 }, 'no keydown parsed or matched a spec')
+
+  // A popup write swaps the combination before the next press.
+  harness.prefs({ shortcut: 'Ctrl+Shift+K' })
+  const afterWrite = calls.parsed
+  assert.ok(afterWrite >= 1, 'the preference write parsed the new spec')
+  harness.fire('keydown', { code: 'KeyA', key: 'A', altKey: true, shiftKey: true })
+  assert.equal(harness.active(), false, 'the old combination no longer toggles')
+  harness.fire('keydown', { code: 'KeyK', key: 'K', ctrlKey: true, shiftKey: true })
+  assert.equal(harness.active(), true, 'the new combination does')
+  assert.deepEqual(calls, { parsed: afterWrite, matched: 0 }, 'and the keydowns still parsed nothing')
 })

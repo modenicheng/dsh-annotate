@@ -7451,12 +7451,16 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
 
   /**
    * The stored shortcut, normalized; the default when the preference is absent.
-   * Read lazily from `state.prefs` so a popup write applies on the next keydown
-   * without a second mirrored field to keep in step.
+   * Normalized once per preference write (`applyPrefs`, which every path that
+   * assigns `state.prefs` also calls) rather than on every keydown: the parse
+   * spreads and scans the key table twice per press, and only a popup write
+   * can change the answer.
    */
-  function shortcutSpec() {
-    if (!SHORTCUT_API || typeof SHORTCUT_API.normalize !== 'function') return SHORTCUT_DEFAULT
-    return SHORTCUT_API.normalize(state.prefs && state.prefs.shortcut) || SHORTCUT_DEFAULT
+  let shortcutSpec = SHORTCUT_DEFAULT
+
+  function cacheShortcutSpec(prefs) {
+    if (!SHORTCUT_API || typeof SHORTCUT_API.normalize !== 'function') return
+    shortcutSpec = SHORTCUT_API.normalize(prefs && prefs.shortcut) || SHORTCUT_DEFAULT
   }
 
   /**
@@ -7464,11 +7468,16 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
    * the fallback that makes a custom shortcut work on engines that cannot update
    * a command (Chromium) and the door that stays open if the browser rejected a
    * combination. With no parser loaded it reproduces the original Alt+Shift+A.
+   *
+   * This is `__DSH_SHORTCUT__.matches` against an already-normalized spec: the
+   * recorded keydown is compared straight with the cached string, so a keydown
+   * parses nothing.
    * @param {KeyboardEvent} event
    */
   function isShortcutEvent(event) {
-    if (SHORTCUT_API && typeof SHORTCUT_API.matches === 'function') {
-      return SHORTCUT_API.matches(event, shortcutSpec())
+    if (SHORTCUT_API && typeof SHORTCUT_API.fromEvent === 'function') {
+      const recorded = SHORTCUT_API.fromEvent(event)
+      return recorded !== null && recorded === shortcutSpec
     }
     const key = String(event.key || '').toLowerCase()
     return event.altKey === true && event.shiftKey === true && (event.code === 'KeyA' || key === 'a')
@@ -9353,6 +9362,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
   function applyPrefs(prefs) {
     state.exitAfterSend = prefs?.exitAfterSend === true
     state.exitOnRightClick = prefs?.exitOnRightClick !== false
+    cacheShortcutSpec(prefs)
     if (ui && typeof ui.setExitGestures === 'function') {
       ui.setExitGestures({ rightClickExit: state.exitOnRightClick })
     }
