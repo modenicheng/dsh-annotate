@@ -399,7 +399,7 @@ Windows 下在 PowerShell 里使用同样命令，路径写 Windows 形式，例
 ```sh
 pnpm run sync-protocol                              # 把协议复制进两个使用方
 node --test "packages/*/test/*.test.js"             # PowerShell 和 cmd 下均可
-pnpm run check                                      # Biome + sync + 语法 + 测试
+pnpm run check                                      # Biome + sync + 语法 + 图标 + 测试
 node scripts/smoke-ws.mjs ws://127.0.0.1:3080/ext/anno   # 验证已启动的桥，无需浏览器
 node scripts/smoke-discovery.mjs                    # 验证 --port 0 宿主的记录 + 定位器
 ```

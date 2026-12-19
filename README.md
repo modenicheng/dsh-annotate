@@ -449,7 +449,7 @@ On Windows use the same commands in PowerShell, with a Windows path such as
 ```sh
 pnpm run sync-protocol                              # copy the protocol into both consumers
 node --test "packages/*/test/*.test.js"             # works in PowerShell and cmd
-pnpm run check                                      # Biome + sync + syntax + tests
+pnpm run check                                      # Biome + sync + syntax + icons + tests
 node scripts/smoke-ws.mjs ws://127.0.0.1:3080/ext/anno   # verify a booted bridge, no browser needed
 node scripts/smoke-discovery.mjs                    # verify the record + locator of a --port 0 host
 ```

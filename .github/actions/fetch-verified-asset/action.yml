@@ -25,8 +25,10 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        # Lanes that use this action check out nothing, so gh cannot resolve
-        # the repository from a git remote; name it explicitly.
+        # Every lane that uses this action checks out first (npm: the run
+        # ref; AMO, CWS, Edge: the released tag), so gh could resolve the
+        # repository from the remote — the name stays explicit so the step
+        # does not depend on the checkout's shape.
         GH_REPO: ${{ github.repository }}
         TAG: ${{ inputs.tag }}
         PATTERNS: ${{ inputs.patterns }}
