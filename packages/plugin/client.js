@@ -1690,6 +1690,8 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'uiConversation'],
       /** The draft composition this plugin owns; exported for its unit test. */
       composeDraft,
+      /** Host + path label and full URL of one annotation's page; exported for its unit test. */
+      pageParts,
       /** Host `--dsw-*` theme reader; exported for its unit test. */
       readHostThemeTokens,
       /** DSH Desktop renderer detector; exported for its unit test. */

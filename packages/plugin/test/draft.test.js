@@ -8,41 +8,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const clientPath = join(dirname(here), 'client.js')
-
-/**
- * Load `client.js` the way the page does — through the module table — and
- * return the module its factory builds.
- */
-async function loadClient() {
-  const code = await readFile(clientPath, 'utf8')
-  let spec
-  const sandbox = {
-    window: {
-      __ModuleLoader__: {
-        load(value) {
-          spec = value
-        },
-      },
-      location: { origin: 'http://127.0.0.1:0' },
-      addEventListener() {},
-    },
-    document: { documentElement: { setAttribute() {} }, addEventListener() {} },
-    setInterval: () => 0,
-    clearInterval() {},
-  }
-  sandbox.globalThis = sandbox
-  vm.runInContext(code, vm.createContext(sandbox), { filename: 'client.js' })
-  assert.equal(spec?.id, 'dsh-marker', 'the module registers itself under its id')
-  return spec.factory(() => ({ createElement() {} }))
-}
+import { loadClient, plain } from './client-harness.js'
 
 /** @param {string} id */
 function entry(id) {
@@ -53,17 +21,6 @@ function entry(id) {
 /** A composer holding exactly `draft` with no chips. */
 function input(draft = '', extra = {}) {
   return { draft, occurrences: [], phase: 'plain', ...extra }
-}
-
-/**
- * Detach a value from the sandbox realm.
- *
- * `assert.deepEqual` compares prototypes, and every array the Client half
- * returns belongs to the VM's realm, not this one.
- * @param {unknown} value
- */
-function plain(value) {
-  return JSON.parse(JSON.stringify(value))
 }
 
 test('an empty draft becomes one chip, at the start', async () => {
