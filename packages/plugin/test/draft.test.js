@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { loadClient, plain, settle } from './client-harness.js'
+import { loadClient, plain, settle, tracedDocument } from './client-harness.js'
 
 /** @param {string} id */
 function entry(id) {
@@ -75,15 +75,6 @@ function hostFetch() {
     acks,
     /** @param {any[]} items */
     answer: (items) => reads.shift()({ ok: true, json: async () => ({ items }) }),
-  }
-}
-
-/** A document that keeps the last trace the Client half records on `<html>`. */
-function tracedDocument() {
-  const attributes = new Map()
-  return {
-    document: { documentElement: { setAttribute: (name, value) => attributes.set(name, String(value)) } },
-    trace: () => attributes.get('data-dsh-anno-trace'),
   }
 }
 

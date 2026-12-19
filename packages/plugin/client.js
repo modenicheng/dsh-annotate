@@ -842,18 +842,19 @@ window.__ModuleLoader__.load({
      *
      * The overlay's "new session" target creates a conversation the user is not
      * looking at; without this the mention chip waits in the queue until they
-     * find it in the sidebar. Navigation is best-effort: the primary path is
-     * the `uiWorkspace` service (its `openSession` is what the workspace
-     * browser itself calls); `uiConversation` fallbacks are duck-typed because
-     * their selection APIs are not part of any stable contract, and a build
-     * with none keeps the queued delivery — the chip lands the moment the user
-     * opens the session by hand.
+     * find it in the sidebar. Navigation is best-effort: the `uiWorkspace`
+     * service is what the workspace browser itself calls, read per event so a
+     * service that arrives after `apply` is still found; a build without it
+     * keeps the queued delivery — the chip lands the moment the user opens the
+     * session by hand. The context is read from the closure, never parked on
+     * `window`: the page has no business holding a Cordis context.
+     * @param {any} ctx
      * @param {string} sessionId
      */
-    function navigateToSession(sessionId) {
+    function navigateToSession(ctx, sessionId) {
       if (typeof sessionId === 'string' && sessionId !== '') {
         try {
-          const navigation = window.__DSH_ANNO_CONTEXT__?.get?.('uiWorkspace')
+          const navigation = ctx.get?.('uiWorkspace')
           if (navigation && typeof navigation.openSession === 'function') {
             navigation.openSession(sessionId)
             trace('session-nav')
@@ -863,18 +864,6 @@ window.__ModuleLoader__.load({
           // A closed-over service that threw is the same as none.
         }
       }
-      try {
-        const conversation = window.__DSH_ANNO_CONTEXT__?.uiConversation
-        const opener =
-          conversation && (conversation.openSession ?? conversation.selectSession ?? conversation.navigateToSession)
-        if (typeof opener === 'function') {
-          opener(sessionId)
-          trace('session-nav')
-          return
-        }
-      } catch {
-        // A closed-over service that threw is the same as none.
-      }
       trace('session-nav-unavailable')
     }
 
@@ -882,11 +871,12 @@ window.__ModuleLoader__.load({
      * The page-level listener for created sessions. It is deliberately outside
      * {@link QueuedMentions}: that component only exists for a session the page
      * is already showing, and this event is about one it is not.
+     * @param {any} ctx
      * @returns {() => void} unsubscribe
      */
-    function followCreatedSessions() {
+    function followCreatedSessions(ctx) {
       return listenForEvents((event) => {
-        if (event?.t === 'session') navigateToSession(String(event.sessionId ?? ''))
+        if (event?.t === 'session') navigateToSession(ctx, String(event.sessionId ?? ''))
       })
     }
 
@@ -1816,7 +1806,6 @@ window.__ModuleLoader__.load({
       /** Host/guest RPC sender; exported for its unit test. */
       sendWebviewRpc,
       apply(ctx) {
-        window.__DSH_ANNO_CONTEXT__ = ctx
         mark('data-dsh-anno-hovercard', HoverCard === undefined ? 'unavailable' : 'primitives')
         // One stylesheet for the whole page, removed when the plugin disposes.
         ctx.effect(() => {
@@ -1840,7 +1829,7 @@ window.__ModuleLoader__.load({
         )
         // "A session was created for something you marked" — switch to it when
         // the build allows, so the chip is in the composer the user lands on.
-        ctx.effect(() => followCreatedSessions(), 'dsh-marker: created-session follow')
+        ctx.effect(() => followCreatedSessions(ctx), 'dsh-marker: created-session follow')
         // Discover and bridge embedded <webview> panels in DSH Desktop.
         ctx.effect(() => mountDesktopAnnotation(), 'dsh-marker: desktop annotation')
         ctx.slots.inject('conversation.user.text.node', function* () {

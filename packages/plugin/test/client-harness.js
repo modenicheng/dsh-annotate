@@ -35,6 +35,24 @@ export function settle() {
 }
 
 /**
+ * A document whose `<html>` keeps the last trace the Client half records on
+ * it (`data-dsh-anno-trace`), for tests that read the delivery's decisions.
+ */
+export function tracedDocument() {
+  const attributes = new Map()
+  return {
+    document: {
+      documentElement: {
+        setAttribute: (name, value) => {
+          attributes.set(name, String(value))
+        },
+      },
+    },
+    trace: () => attributes.get('data-dsh-anno-trace'),
+  }
+}
+
+/**
  * @param {{
  *   protocol?: string,
  *   origin?: string,
@@ -45,13 +63,17 @@ export function settle() {
  *   now?: () => number,
  *   modules?: Record<string, unknown>,
  *   document?: Record<string, unknown>,
+ *   window?: Record<string, unknown>,
  * }} [options]
  *   `protocol` / `origin` / `userAgent` shape `window.location` and
  *   `navigator`; `vars` is the `--dsw-*` palette reported by `<body>` only;
  *   `darkAttr` sets `data-ds-dark-theme` on it; `fetch` replaces the page's
  *   `fetch`; `now` replaces `Date.now()`; `modules` answers `require` for ids
  *   other than `react` (an id missing from it throws, as a renamed module
- *   would); `document` merges into the fake document.
+ *   would); `document` merges into the fake document; `window` is used as the
+ *   page's `window` itself (the defaults are filled in around it), so a test
+ *   that needs to hand in an `EventSource` or read back a global keeps a
+ *   handle on the very object the module sees.
  * @returns {Promise<any>} the plugin object the module's factory builds
  */
 export async function loadClient(options = {}) {
@@ -65,6 +87,7 @@ export async function loadClient(options = {}) {
     now,
     modules = {},
     document: documentExtra = {},
+    window: pageWindow = {},
   } = options
 
   let registered = null
@@ -86,23 +109,24 @@ export async function loadClient(options = {}) {
     head: { appendChild() {} },
     ...documentExtra,
   }
-  const sandbox = {
-    window: {
-      location: { protocol, origin },
-      navigator: { userAgent },
-      __ModuleLoader__: {
-        load(mod) {
-          registered = mod
-        },
+  Object.assign(pageWindow, {
+    location: { protocol, origin },
+    navigator: { userAgent },
+    __ModuleLoader__: {
+      load(mod) {
+        registered = mod
       },
-      addEventListener() {},
-      removeEventListener() {},
-      // DSH defines its --dsw-alias-* palette on <body>; only that element
-      // reports the palette here, so a reader pointing at <html> gets nothing.
-      getComputedStyle: (element) => ({
-        getPropertyValue: (name) => (element === document.body ? vars[name] || '' : ''),
-      }),
     },
+    addEventListener() {},
+    removeEventListener() {},
+    // DSH defines its --dsw-alias-* palette on <body>; only that element
+    // reports the palette here, so a reader pointing at <html> gets nothing.
+    getComputedStyle: (element) => ({
+      getPropertyValue: (name) => (element === document.body ? vars[name] || '' : ''),
+    }),
+  })
+  const sandbox = {
+    window: pageWindow,
     document,
     console,
     setTimeout: (fn, ms) => {
