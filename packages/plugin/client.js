@@ -607,9 +607,13 @@ window.__ModuleLoader__.load({
       return { text, references, ack }
     }
 
-    /** Tell the Host that these entries are in a composer now. @param {readonly string[]} ids */
-    async function acknowledge(ids) {
-      await fetch(`${window.location.origin}${QUEUE_ACK_PATH}`, {
+    /**
+     * Tell the Host that these entries are in a composer now.
+     * @param {readonly string[]} ids
+     * @param {typeof fetch} [fetchImpl]
+     */
+    async function acknowledge(ids, fetchImpl = (...args) => fetch(...args)) {
+      await fetchImpl(`${window.location.origin}${QUEUE_ACK_PATH}`, {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -634,6 +638,118 @@ window.__ModuleLoader__.load({
         body: JSON.stringify({ sessionId }),
       })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    }
+
+    /**
+     * Whether the snapshot a plan was composed from still describes the editor.
+     *
+     * `input` reaches the dock through React, so it is the composer as of the
+     * last commit, not as of now: a keystroke that landed while this pull's
+     * read was in flight, or the write a previous pull just made, has already
+     * moved the editor before React renders it here. `setDraft` is a wholesale
+     * replacement with no compare-and-swap of its own, so a plan built on a
+     * stale snapshot would silently drop whatever moved — and the entry would
+     * be acknowledged on top of the loss. `captureInsertion` is the one verb on
+     * the actions face that reads the editor synchronously; its `draftRev` is
+     * the live revision the product's own span guards compare against.
+     *
+     * @param {any} state the snapshot the plan was composed from
+     * @param {any} actions the same Session's live input actions
+     * @returns {boolean} whether a wholesale write is safe now
+     */
+    function draftIsCurrent(state, actions) {
+      // A face without the verb, or a state without a revision, is a build
+      // this guard cannot help; delivering beats never delivering.
+      if (typeof actions?.captureInsertion !== 'function') return true
+      if (typeof state?.draftRev !== 'number') return true
+      try {
+        const live = actions.captureInsertion().draftRev
+        return typeof live !== 'number' || live === state.draftRev
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * One Session's queue reader, and the only writer of its queued chips.
+     *
+     * The mount, the stream's `open`, every `mention` nudge, the visibility
+     * listeners, and the repair poll all ask it to pull, so it owns what makes
+     * those asks safe to overlap:
+     *
+     * - Pulls are serialized. One read in flight; a request that arrives
+     *   meanwhile becomes exactly one deferred read after it. Two reads racing
+     *   answer in arbitrary order, and the later plan — composed from a
+     *   snapshot that predates the earlier write — would overwrite the chip
+     *   that write had just placed while its entry was already acknowledged.
+     * - The write is revision-guarded ({@link draftIsCurrent}). A stale round
+     *   is abandoned whole — nothing written, nothing acknowledged — so the
+     *   entry stays the queue's to deliver on the next nudge.
+     *
+     * @param {{
+     *   sessionId: string,
+     *   snapshot: () => { input?: any, inputActions?: any },
+     *   hidden: () => boolean,
+     *   fetch?: typeof fetch,
+     * }} deps
+     */
+    function createQueueDelivery({ sessionId, snapshot, hidden, fetch: fetchImpl = (...args) => fetch(...args) }) {
+      /** @type {Promise<void> | null} */
+      let inFlight = null
+      let rerun = false
+      let stopped = false
+
+      async function run() {
+        // A background tab must not take a delivery meant for the one the
+        // user is looking at: two tabs of the same Session each hold their own
+        // draft, and the queue is a single hand-off.
+        if (hidden()) return trace('hidden')
+        try {
+          const url = `${window.location.origin}${QUEUE_PATH}?session=${encodeURIComponent(sessionId)}`
+          const response = await fetchImpl(url, { credentials: 'same-origin', cache: 'no-store' })
+          if (!response.ok) return trace(`http-${response.status}`)
+          const body = await response.json()
+          const items = Array.isArray(body?.items) ? body.items : []
+          trace(`queue-${items.length}`)
+          if (stopped || items.length === 0) return
+          const { input, inputActions } = snapshot()
+          const plan = composeDraft(input, items)
+          if (plan === undefined) return trace('busy')
+          if (plan.text !== undefined) {
+            if (!draftIsCurrent(input, inputActions)) return trace('stale')
+            // A structured document, not text: this is what makes the editor
+            // build a chip node instead of a run of mention characters.
+            inputActions.setDraft({ text: plan.text, references: plan.references })
+            trace(`appended-${plan.ack.length}`)
+          }
+          if (plan.ack.length > 0) await acknowledge(plan.ack, fetchImpl)
+        } catch (error) {
+          trace(`throw-${String(error).slice(0, 48)}`)
+        }
+      }
+
+      function pull() {
+        if (inFlight !== null) {
+          rerun = true
+          return inFlight
+        }
+        inFlight = run().finally(() => {
+          inFlight = null
+          if (rerun && !stopped) {
+            rerun = false
+            void pull()
+          }
+        })
+        return inFlight
+      }
+
+      return {
+        pull,
+        /** The dock unmounted: a read still in flight must neither write nor be repeated. */
+        stop() {
+          stopped = true
+        },
+      }
     }
 
     /**
@@ -663,33 +779,11 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (typeof sessionId !== 'string' || sessionId === '') return undefined
-        let cancelled = false
-        const pull = async () => {
-          // A background tab must not take a delivery meant for the one the
-          // user is looking at: two tabs of the same Session each hold their own
-          // draft, and the queue is a single hand-off.
-          if (document.visibilityState === 'hidden') return trace('hidden')
-          try {
-            const url = `${window.location.origin}${QUEUE_PATH}?session=${encodeURIComponent(sessionId)}`
-            const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
-            if (!response.ok) return trace(`http-${response.status}`)
-            const body = await response.json()
-            const items = Array.isArray(body?.items) ? body.items : []
-            trace(`queue-${items.length}`)
-            if (cancelled || items.length === 0) return
-            const plan = composeDraft(latest.current.input, items)
-            if (plan === undefined) return trace('busy')
-            if (plan.text !== undefined) {
-              // A structured document, not text: this is what makes the editor
-              // build a chip node instead of a run of mention characters.
-              latest.current.inputActions.setDraft({ text: plan.text, references: plan.references })
-              trace(`appended-${plan.ack.length}`)
-            }
-            if (plan.ack.length > 0) await acknowledge(plan.ack)
-          } catch (error) {
-            trace(`throw-${String(error).slice(0, 48)}`)
-          }
-        }
+        const delivery = createQueueDelivery({
+          sessionId,
+          snapshot: () => latest.current,
+          hidden: () => document.visibilityState === 'hidden',
+        })
         const announce = () => {
           if (document.visibilityState === 'hidden') return
           void reportFocus(sessionId).catch((error) => trace(`focus-${String(error).slice(0, 40)}`))
@@ -699,26 +793,26 @@ window.__ModuleLoader__.load({
             // A (re)connected stream is the one moment events may have been
             // missed, so it re-announces the focus and catches up.
             announce()
-            void pull()
+            void delivery.pull()
             return
           }
-          if (event?.t === 'mention' && event.sessionId === sessionId) void pull()
+          if (event?.t === 'mention' && event.sessionId === sessionId) void delivery.pull()
         }
         const stopListening = listenForEvents(onStreamEvent)
         announce()
-        void pull()
-        const timer = setInterval(() => void pull(), REPAIR_POLL_MS)
+        void delivery.pull()
+        const timer = setInterval(() => void delivery.pull(), REPAIR_POLL_MS)
         // A hidden tab has its timers frozen, so the moment the user comes back
         // is also the moment to look.
         const onVisible = () => {
           if (document.visibilityState !== 'visible') return
           announce()
-          void pull()
+          void delivery.pull()
         }
         document.addEventListener('visibilitychange', onVisible)
         window.addEventListener('focus', onVisible)
         return () => {
-          cancelled = true
+          delivery.stop()
           stopListening()
           clearInterval(timer)
           document.removeEventListener('visibilitychange', onVisible)
@@ -1690,6 +1784,8 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'uiConversation'],
       /** The draft composition this plugin owns; exported for its unit test. */
       composeDraft,
+      /** One Session's serialized, revision-guarded queue reader; exported for its unit test. */
+      createQueueDelivery,
       /** Host + path label and full URL of one annotation's page; exported for its unit test. */
       pageParts,
       /** Host `--dsw-*` theme reader; exported for its unit test. */
