@@ -6712,14 +6712,38 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       for (const entry of badgeEntries) positionBadge(entry.node, entry.item.pageRect)
     }
 
+    /**
+     * Whether two item lists would paint the same cards. Compared field by
+     * field rather than through one concatenated signature: a comment runs to
+     * 20 000 characters and the list to 200 items, and the re-anchor tick hands
+     * the same records over again as fresh objects several times a second.
+     * The fields are everything a card shows; positioning is not among them
+     * because `positionAll` repaints that on every scroll anyway.
+     */
+    function sameBadges(before, after) {
+      if (before.length !== after.length) return false
+      for (let index = 0; index < after.length; index += 1) {
+        const left = before[index]
+        const right = after[index]
+        if (
+          left.id !== right.id ||
+          left.index !== right.index ||
+          left.state !== right.state ||
+          left.comment !== right.comment ||
+          left.note !== right.note ||
+          (left.target || '') !== (right.target || '')
+        ) {
+          return false
+        }
+      }
+      return true
+    }
+
     function setBadges(items) {
       const list = Array.isArray(items) ? items : []
-      const signature = list
-        .map((item) => `${item.id}:${item.index}:${item.state}:${item.comment}:${item.note}:${item.target || ''}`)
-        .join('|')
+      const unchanged = sameBadges(state.badgeItems, list)
       state.badgeItems = list
-      if (signature !== state.badgeSignature) {
-        state.badgeSignature = signature
+      if (!unchanged) {
         // A respawn (agent note, state change) must not tear the open card from
         // under the pointer: remember which id was open and re-open it.
         const previous = { open: badgeHover.openId, pinned: badgeHover.pinnedId }
@@ -6917,7 +6941,6 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       markLines: [],
       lockedLabel: '',
       badgeItems: [],
-      badgeSignature: '',
       counts: { total: 0, resolved: 0 },
       /** '' | 'all' | 'resolved': which bulk clear is running. */
       clearing: '',
