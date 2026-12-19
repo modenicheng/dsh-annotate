@@ -8,7 +8,9 @@ repository: plain ESM JavaScript, no build step, and one runtime dependency
 
 - Node.js 22 or newer (CI runs 22 and 24).
 - Git, and pnpm so that `pnpm install` can fetch the workspace's one
-  dependency (`ws`, host side).
+  dependency (`ws`, host side). The exact pnpm version is pinned through
+  `packageManager` in the root `package.json`; CI and the release build take
+  it from there, so match it locally (`corepack pnpm` or `npx pnpm@<version>`).
 - Firefox or Zen for extension work. Load the unpacked extension through
   `about:debugging`.
 
