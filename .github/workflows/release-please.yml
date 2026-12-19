@@ -67,10 +67,15 @@ jobs:
       build_draft: true
     permissions:
       # Job-level permissions replace the workflow-level grant entirely, so
-      # the called draft job's own grant must be repeated here. id-token is
-      # deliberately absent: with build_draft the only id-token consumer in
-      # release.yml — the npm lane's `publish --provenance` — never runs,
-      # because `channels` is gated off and every lane needs it without
-      # always(), so the draft's token stays unmintable. A caller's grant is
-      # a ceiling for the called jobs, not a checklist of their declarations.
+      # every grant the called workflow declares on any job must be repeated
+      # here. GitHub checks that at startup, job by job, against the called
+      # workflow's declarations — not against the jobs the inputs would
+      # actually run: with build_draft the npm lane never runs, yet a missing
+      # id-token here fails the whole run before any job starts (run
+      # 50456060599: "The nested job 'npm' is requesting 'id-token: write',
+      # but is only allowed 'id-token: none'"). The grant is a ceiling on the
+      # caller's side only; the skipped lane mints nothing. Keeping it on this
+      # job rather than at the workflow level is what leaves the
+      # release-please job's token unmintable.
       contents: write
+      id-token: write
