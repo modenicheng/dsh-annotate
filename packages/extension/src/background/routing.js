@@ -1033,10 +1033,15 @@
     if (pickId === '') return
     const mode = ['selection', 'element', 'region'].includes(frame.mode) ? frame.mode : 'auto'
     const previous = activePick
-    if (previous !== null) {
+    if (previous !== null && previous.tabId >= 0) {
       void sendToContent(previous.tabId, MSG.TO_CONTENT.pickCancel, { pickId: previous.pickId })
     }
-    activePick = {
+    // The pick is published before its tab is known, so a `pick.cancel` or a
+    // closed socket can find it during the awaits below. Every step after an
+    // await checks that `activePick` is still this object: a withdrawn pick
+    // must not be written to (it would throw) and a newer pick must not be
+    // overwritten or shown twice.
+    const pending = {
       pickId,
       tabId: -1,
       mode,
@@ -1044,14 +1049,17 @@
       timeoutMs: typeof frame.timeoutMs === 'number' ? frame.timeoutMs : PROTOCOL.PICK_TIMEOUT_MS,
       sessionId: typeof frame.sessionId === 'string' ? frame.sessionId : '',
     }
+    activePick = pending
     const target = await choosePickTarget()
+    if (activePick !== pending) return
     if (target === null) {
       activePick = null
       replyPickFailure(pickId, 'no ordinary page is open to point at')
       return
     }
-    activePick.tabId = target.id
+    pending.tabId = target.id
     const delivered = await deliverPick(target.id)
+    if (activePick !== pending) return
     if (!delivered) {
       activePick = null
       replyPickFailure(pickId, 'restricted-page: the foreground tab cannot host the annotation overlay')

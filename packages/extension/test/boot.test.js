@@ -863,3 +863,82 @@ test('Gecko keeps the 20 s alarm and starts no second timer', async () => {
   await harness.events.onAlarm.fire({ name: harness.ns.ALARM_NAME })
   assert.deepEqual(frameTypes(socket), ['ping'], 'the alarm is still the Gecko heartbeat')
 })
+
+// ── picks ───────────────────────────────────────────────────────────────────
+
+/**
+ * Hold every `tabs.query` the background makes until the test answers it, so
+ * the window in which `choosePickTarget` awaits can be observed.
+ * @param {{ sandbox: any }} harness
+ */
+function holdTabQueries(harness) {
+  /** @type {((tabs: any[]) => void)[]} */
+  const queries = []
+  harness.sandbox.browser.tabs.query = () =>
+    new Promise((resolve) => {
+      queries.push(resolve)
+    })
+  return queries
+}
+
+/** Record what the background tells pages, as `tab:pick:type`. */
+function recordPageMessages(harness) {
+  /** @type {string[]} */
+  const shown = []
+  harness.sandbox.browser.tabs.sendMessage = async (tabId, message) => {
+    shown.push(`${tabId}:${String(message.pickId)}:${message.type}`)
+    return { ok: true }
+  }
+  return shown
+}
+
+test('a pick withdrawn while its tab is being chosen is not revived', async () => {
+  // `choosePickTarget` awaits `tabs.query`; a `pick.cancel` for the same pick
+  // can land in that window and clears `activePick`. Writing the chosen tab
+  // into it afterwards threw a TypeError that socket.js swallowed as a
+  // "frame pick.request failed" warning.
+  const harness = await bootBackground({
+    fetch: async () => ({ ok: true, status: 200, json: async () => healthBody() }),
+  })
+  const queries = holdTabQueries(harness)
+  const shown = recordPageMessages(harness)
+
+  const handling = harness.ns.routing.onHostFrame({ t: 'pick.request', pickId: 'p-1', mode: 'auto', prompt: 'one' })
+  assert.equal(harness.ns.routing.stats().activePick, 'p-1')
+  await harness.ns.routing.onHostFrame({ t: 'pick.cancel', pickId: 'p-1' })
+  assert.equal(harness.ns.routing.stats().activePick, null)
+
+  queries[0]([{ id: 1, url: 'https://example.com/', active: true, windowId: 1 }])
+  await handling
+
+  assert.equal(harness.ns.routing.stats().activePick, null, 'the withdrawn pick stays withdrawn')
+  assert.deepEqual(shown, [], 'nothing is shown for a pick nobody is waiting for')
+  assert.deepEqual(harness.errors, [])
+})
+
+test('a newer pick arriving while the first chooses its tab is the one that survives', async () => {
+  // The same window, with a second `pick.request` instead of a cancel: the
+  // first handler used to write its tab into the *new* pick and deliver the
+  // new pick's banner twice, once per chosen tab.
+  const harness = await bootBackground({
+    fetch: async () => ({ ok: true, status: 200, json: async () => healthBody() }),
+  })
+  const queries = holdTabQueries(harness)
+  const shown = recordPageMessages(harness)
+
+  const first = harness.ns.routing.onHostFrame({ t: 'pick.request', pickId: 'p-1', mode: 'auto', prompt: 'one' })
+  const second = harness.ns.routing.onHostFrame({ t: 'pick.request', pickId: 'p-2', mode: 'auto', prompt: 'two' })
+  assert.equal(harness.ns.routing.stats().activePick, 'p-2')
+  // The superseded pick had no tab yet, so there is nothing to withdraw.
+  assert.deepEqual(shown, [])
+
+  queries[0]([{ id: 1, url: 'https://example.com/', active: true, windowId: 1 }])
+  await first
+  assert.equal(harness.ns.routing.stats().activePick, 'p-2', 'the superseded pick does not clear the new one')
+  assert.deepEqual(shown, [], 'the superseded pick is not shown under the new id')
+
+  queries[1]([{ id: 2, url: 'https://example.com/two', active: true, windowId: 2 }])
+  await second
+  assert.equal(harness.ns.routing.stats().activePick, 'p-2')
+  assert.deepEqual(shown, ['2:p-2:anno.pick.request'], 'the new pick is shown once, in its own tab')
+})
