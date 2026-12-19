@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['22', '24']
+        node: ['22', '24', '26']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -61,7 +61,7 @@ jobs:
         run: pnpm run lint
 
   # Formatting is deterministic and Node-independent: check it once here so a
-  # formatting slip is one red check instead of two red test jobs.
+  # formatting slip is one red check instead of three red test jobs.
   fmt:
     name: format
     runs-on: ubuntu-latest

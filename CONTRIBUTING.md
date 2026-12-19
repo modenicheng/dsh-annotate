@@ -6,7 +6,7 @@ repository: plain ESM JavaScript, no build step, and one runtime dependency
 
 ## Prerequisites
 
-- Node.js 22 or newer (CI runs 22 and 24).
+- Node.js 22 or newer (CI runs 22, 24, and 26).
 - Git, and pnpm so that `pnpm install` can fetch the workspace's one
   dependency (`ws`, host side). The exact pnpm version is pinned through
   `packageManager` in the root `package.json`; CI and the release build take
