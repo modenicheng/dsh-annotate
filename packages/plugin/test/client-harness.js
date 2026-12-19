@@ -53,6 +53,33 @@ export function tracedDocument() {
 }
 
 /**
+ * Enough of the Client locale registry for a plugin that registers one
+ * namespace and binds it: dictionaries are kept per namespace, `bind` resolves
+ * the way the registry does (active locale, then English, then the key), and
+ * `active` is the test's to switch.
+ */
+export function fakeLocale(active = 'zh') {
+  return {
+    active,
+    dictionaries: {},
+    register(ns, dicts) {
+      if (ns in this.dictionaries) throw new Error(`locale namespace "${ns}" already registered`)
+      this.dictionaries[ns] = dicts
+      return () => {}
+    },
+    bind(ns) {
+      return (key, params) => {
+        const dicts = this.dictionaries[ns] ?? {}
+        const template = dicts[this.active]?.[key] ?? dicts.en?.[key] ?? key
+        return params
+          ? template.replace(/\{(\w+)\}/gu, (m, name) => (name in params ? String(params[name]) : m))
+          : template
+      }
+    },
+  }
+}
+
+/**
  * @param {{
  *   protocol?: string,
  *   origin?: string,
@@ -68,12 +95,14 @@ export function tracedDocument() {
  *   `protocol` / `origin` / `userAgent` shape `window.location` and
  *   `navigator`; `vars` is the `--dsw-*` palette reported by `<body>` only;
  *   `darkAttr` sets `data-ds-dark-theme` on it; `fetch` replaces the page's
- *   `fetch`; `now` replaces `Date.now()`; `modules` answers `require` for ids
- *   other than `react` (an id missing from it throws, as a renamed module
- *   would); `document` merges into the fake document; `window` is used as the
- *   page's `window` itself (the defaults are filled in around it), so a test
- *   that needs to hand in an `EventSource` or read back a global keeps a
- *   handle on the very object the module sees.
+ *   `fetch`; `now` replaces `Date.now()`; `modules` answers `require` for
+ *   every id it names before the built-in stubs — `react` included, so a test
+ *   can hand in enough of React to render one component — and an id missing
+ *   from it throws unless it is `react`, as a renamed module would; `document`
+ *   merges into the fake document; `window` is used as the page's `window`
+ *   itself (the defaults are filled in around it), so a test that needs to
+ *   hand in an `EventSource` or read back a global keeps a handle on the very
+ *   object the module sees.
  * @returns {Promise<any>} the plugin object the module's factory builds
  */
 export async function loadClient(options = {}) {
@@ -159,8 +188,8 @@ export async function loadClient(options = {}) {
   vm.runInNewContext(await readFile(CLIENT_PATH, 'utf8'), sandbox, { filename: 'client.js' })
   if (registered === null) throw new Error('client.js never registered itself with __ModuleLoader__')
   return registered.factory((id) => {
-    if (id === 'react') return REACT_STUB
     if (id in modules) return modules[id]
+    if (id === 'react') return REACT_STUB
     throw new Error(`client-harness: no module named ${id}`)
   })
 }

@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { loadClient, plain, tracedDocument } from './client-harness.js'
+import { fakeLocale, loadClient, plain, tracedDocument } from './client-harness.js'
 
 /** A fake `EventSource`: one instance per page stream, driven by the test. */
 function eventSources() {
@@ -45,6 +45,7 @@ function fakeCtx({ services = {} } = {}) {
     disposers,
     userTextRules,
     seats,
+    locale: fakeLocale(),
     effect(fn) {
       const dispose = fn()
       if (typeof dispose === 'function') disposers.push(dispose)
@@ -101,6 +102,26 @@ test('apply registers the chip rule, the two seats, and one stream — and leave
 
   dispose()
   assert.equal(stream.sources[0].closed, true, 'the stream is closed with the plugin')
+})
+
+test('apply registers the card dictionary in both baseline locales and seats the chip under it', async () => {
+  const { ctx, dispose } = await applyPlugin()
+
+  assert.deepEqual(plain(Object.keys(ctx.locale.dictionaries)), ['dsh-marker'], 'one namespace, registered once')
+  const { zh, en } = ctx.locale.dictionaries['dsh-marker']
+  assert.deepEqual(plain(Object.keys(zh)).sort(), plain(Object.keys(en)).sort(), 'zh and en carry the same keys')
+  assert.ok(Object.keys(en).length > 0)
+  assert.equal(
+    ctx.seats.find((seat) => seat.options.name === 'conversation.user.text.node').options.locale,
+    'dsh-marker',
+    'the chip renderer is bound to the namespace, which is what hands it the locale seat',
+  )
+  assert.equal(
+    ctx.seats.find((seat) => seat.options.name === 'conversation.input.dock').options.locale,
+    undefined,
+    'the queue dock renders nothing and needs no seat',
+  )
+  dispose()
 })
 
 test('a created-session nudge opens the Session through uiWorkspace', async () => {

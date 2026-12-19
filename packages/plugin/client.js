@@ -189,6 +189,61 @@ window.__ModuleLoader__.load({
     })()
     const HoverCard = typeof primitives?.HoverCard === 'function' ? primitives.HoverCard : undefined
 
+    /**
+     * The dictionary namespace this plugin owns on the Client locale registry.
+     *
+     * The chip's seat is registered under it, so the renderer hands the chip
+     * the active locale's `t` (and re-renders it on a locale switch). The
+     * `locale/*.json` files beside `package.json` are a different mechanism —
+     * the Host reads their `meta` for the plugin page — and are not reachable
+     * from this script, so the card's own words live here.
+     */
+    const NS = 'dsh-marker'
+
+    /**
+     * The card's own words, in both baseline locales the registry requires
+     * (a namespace registers `zh` and `en` together; every other locale falls
+     * back along its chain to `en`). `{name}` placeholders are the
+     * registry's own template form.
+     */
+    const STRINGS = {
+      zh: {
+        'card.loading': '读取批注…',
+        'card.failed': '这条批注读不出来了（{reason}）',
+        'card.shotAlt': '批注 {id} 的截图',
+        'card.shot': '截图 {size}',
+        'card.mark.region': '区域 {width}×{height}',
+      },
+      en: {
+        'card.loading': 'Reading annotation…',
+        'card.failed': 'This annotation can no longer be read ({reason})',
+        'card.shotAlt': 'Screenshot of annotation {id}',
+        'card.shot': 'Screenshot {size}',
+        'card.mark.region': 'Region {width}×{height}',
+      },
+    }
+
+    /**
+     * Fill a dictionary template. The same replacement the registry applies,
+     * so a card rendered before `apply` bound the registry (or by a renderer
+     * that handed the seat no `t`) still reads in English rather than in keys.
+     * @param {string} template
+     * @param {Record<string, unknown>} [params]
+     */
+    function fill(template, params) {
+      if (params === undefined) return template
+      return template.replace(/\{(\w+)\}/gu, (match, name) => (name in params ? String(params[name]) : match))
+    }
+
+    /**
+     * The registry's bound translate function, once `apply` has one. Stable
+     * identity per namespace, reads the active locale at call time — the form
+     * for callers outside React; a rendered chip takes the `t` prop instead,
+     * which is what re-renders it on a switch.
+     * @type {(key: string, params?: Record<string, unknown>) => string}
+     */
+    let translate = (key, params) => fill(STRINGS.en[key] ?? key, params)
+
     /** @param {string} label */
     function unescapeLabel(label) {
       return label.replace(/\\(.)/gu, '$1')
@@ -454,8 +509,9 @@ window.__ModuleLoader__.load({
     /**
      * The line that says what was marked: the quote, the element, or the box.
      * @param {any} item
+     * @param {(key: string, params?: Record<string, unknown>) => string} t
      */
-    function markOf(item) {
+    function markOf(item, t) {
       const anchor = item.anchor ?? {}
       if (anchor.kind === 'selection') return { kind: 'selection', text: `“${anchor.quote ?? ''}”` }
       if (anchor.kind === 'element') {
@@ -464,15 +520,18 @@ window.__ModuleLoader__.load({
         return { kind: 'element', text: body === '' ? head : `${head} ${body}` }
       }
       const rect = anchor.rect ?? {}
-      return { kind: 'region', text: `区域 ${Math.round(rect.w ?? 0)}×${Math.round(rect.h ?? 0)}` }
+      return {
+        kind: 'region',
+        text: t('card.mark.region', { width: Math.round(rect.w ?? 0), height: Math.round(rect.h ?? 0) }),
+      }
     }
 
     /**
      * One annotation, as the chip's hover card: the crop the browser took, the
      * page it came from, what was marked, and what the user said about it.
-     * @param {{ id: string }} props
+     * @param {{ id: string, t?: (key: string, params?: Record<string, unknown>) => string }} props
      */
-    function AnnotationCard({ id }) {
+    function AnnotationCard({ id, t = translate }) {
       const [entry, setEntry] = React.useState(() => ITEMS.get(id) ?? { status: 'loading' })
       React.useEffect(() => {
         if (entry.status !== 'loading') return undefined
@@ -485,11 +544,13 @@ window.__ModuleLoader__.load({
         }
       }, [id, entry.status])
 
-      if (entry.status === 'loading') return h('div', { class: 'dsh-anno-card' }, '读取批注…')
-      if (entry.status === 'failed') return h('div', { class: 'dsh-anno-card' }, `这条批注读不出来了（${entry.error}）`)
+      if (entry.status === 'loading') return h('div', { class: 'dsh-anno-card' }, t('card.loading'))
+      if (entry.status === 'failed') {
+        return h('div', { class: 'dsh-anno-card' }, t('card.failed', { reason: entry.error }))
+      }
 
       const item = entry.item
-      const mark = markOf(item)
+      const mark = markOf(item, t)
       const page = pageParts(item.url)
       const bytes = readableBytes(item.image?.bytes ?? 0)
       return h(
@@ -500,7 +561,7 @@ window.__ModuleLoader__.load({
           : h('img', {
               class: 'dsh-anno-card-shot',
               src: `${window.location.origin}${item.image.href}`,
-              alt: `批注 ${id} 的截图`,
+              alt: t('card.shotAlt', { id }),
               decoding: 'async',
             }),
         h(
@@ -522,7 +583,7 @@ window.__ModuleLoader__.load({
           item.intent === undefined ? null : h('span', { class: 'dsh-anno-card-tag' }, item.intent),
           h('span', null, item.state),
           h('span', null, clockOf(item.snapshot?.at ?? item.createdAt)),
-          item.image === undefined ? null : h('span', null, `截图 ${bytes}`),
+          item.image === undefined ? null : h('span', null, t('card.shot', { size: bytes })),
         ),
       )
     }
@@ -533,8 +594,13 @@ window.__ModuleLoader__.load({
      * `title` is the whole mention, a leading decorative glyph, then the label.
      * With `HoverCard` available it becomes the same hover target an official
      * reference is, showing what the user marked instead of just its name.
+     *
+     * `t` is the renderer's locale seat: the chip's seat is registered under
+     * {@link NS}, so a locale switch hands the chip a new `t` and re-renders it;
+     * the card is passed the same function, never a look-up of its own.
+     * @param {{ node: any, raw: string, t?: (key: string, params?: Record<string, unknown>) => string }} props
      */
-    function AnnoReference({ node, raw }) {
+    function AnnoReference({ node, raw, t = translate }) {
       const { id, label } = node.data
       const chip = h(
         'span',
@@ -550,7 +616,7 @@ window.__ModuleLoader__.load({
       if (HoverCard === undefined) return chip
       return h(HoverCard, {
         anchor: chip,
-        content: h(AnnotationCard, { id }),
+        content: h(AnnotationCard, { id, t }),
         inline: true,
         grouped: true,
         openDelayMs: 200,
@@ -1784,7 +1850,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'uiConversation'],
+      // `locale` provides the card's words: the dictionary is registered on it
+      // and the chip's seat is bound to it.
+      inject: ['slots', 'uiConversation', 'locale'],
       /** The draft composition this plugin owns; exported for its unit test. */
       composeDraft,
       /** One Session's serialized, revision-guarded queue reader; exported for its unit test. */
@@ -1819,6 +1887,9 @@ window.__ModuleLoader__.load({
         }, 'dsh-marker: chip styles')
 
         ctx.effect(() => ctx.uiConversation.userText.register(annoRule), 'dsh-marker: user-text rule')
+        // The card's dictionary, in the registry the renderer's `t` reads.
+        ctx.effect(() => ctx.locale.register(NS, STRINGS), 'dsh-marker: dictionaries')
+        translate = ctx.locale.bind(NS)
         // The page's stream outlives any one Session: it is opened on the first
         // mounted dock and closed here, with the plugin.
         ctx.effect(
@@ -1833,7 +1904,10 @@ window.__ModuleLoader__.load({
         // Discover and bridge embedded <webview> panels in DSH Desktop.
         ctx.effect(() => mountDesktopAnnotation(), 'dsh-marker: desktop annotation')
         ctx.slots.inject('conversation.user.text.node', function* () {
-          yield ctx.slots.register({ name: 'conversation.user.text.node', key: 'anno', priority: 100 }, AnnoReference)
+          yield ctx.slots.register(
+            { name: 'conversation.user.text.node', key: 'anno', priority: 100, locale: NS },
+            AnnoReference,
+          )
         })
 
         // The composer zone, not the composer dock: it is rendered for the
