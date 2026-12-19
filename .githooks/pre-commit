@@ -54,8 +54,16 @@ if [ -x "$biome" ]; then
     exit 1
   fi
 else
-  echo "pre-commit: node_modules/.bin/biome missing; falling back to npx (run 'pnpm install')"
-  if ! npx --yes @biomejs/biome@2.4.14 check packages scripts; then
+  # The version lives in package.json (the devDependency CI installs);
+  # read it from there instead of repeating the number here, so an upgrade
+  # cannot leave the fallback on the old release.
+  biome_version="$(node -p "require('./package.json').devDependencies['@biomejs/biome']")"
+  if [ -z "$biome_version" ]; then
+    echo "pre-commit: cannot read the @biomejs/biome version from package.json; run 'pnpm install'" >&2
+    exit 1
+  fi
+  echo "pre-commit: node_modules/.bin/biome missing; falling back to npx @biomejs/biome@$biome_version (run 'pnpm install')"
+  if ! npx --yes "@biomejs/biome@$biome_version" check packages scripts; then
     echo "pre-commit: Biome failed. Install deps ('pnpm install'), then run 'pnpm biome check --write packages scripts'" >&2
     exit 1
   fi
