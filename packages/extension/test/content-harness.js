@@ -444,5 +444,5 @@ export async function bootContent({ document, scrollX = 0, scrollY = 0, innerWid
     for (const fn of [...timers.values()]) fn()
     timers.clear()
   }
-  return { ns: sandbox.__DSH_ANNO__, sandbox }
+  return { ns: sandbox.__DSH_ANNO__, sandbox, context }
 }

@@ -84,6 +84,17 @@
   const SHORTCUT_DEFAULT = SHORTCUT_API && SHORTCUT_API.DEFAULT ? SHORTCUT_API.DEFAULT : 'Alt+Shift+A'
   const document = global.document
   const REHYDRATE_INTERVAL_MS = 250 // ≤ 4 re-anchor passes per second
+  /**
+   * How long a pin waits before its whole-document search runs again. That
+   * search — a text index of the whole body, `anchor.js#textIndexOf` — is the
+   * most expensive thing a re-anchor pass does, and a pin (a placement with no
+   * node) is stale by definition (`hydrator.js#isFresh`), so without a floor a
+   * page that keeps mutating pays for it on every tick for as long as one
+   * annotation stays a pin. The wait caps the frequency, never the effort: the
+   * text coming back later still upgrades the pin, and every `mode: 'all'`
+   * pass (a route refresh, a records broadcast) searches at once.
+   */
+  const PIN_REANCHOR_BACKOFF_MS = 2_000
   // Route changes share the hydrator's coalescing budget: an SPA router can
   // push several history entries while settling on a view, and each refresh
   // clears the page's marks before re-querying.
@@ -158,6 +169,8 @@
     countsSignature: '',
     /** Record ids whose highlights are painted on the page right now; '' when none. */
     markedSignature: '',
+    /** `Date.now()` of the last pass that re-resolved the page; gates a pin's next search. */
+    pinResolvedAt: 0,
     clearing: false,
     /** The URL the currently loaded annotations belong to. */
     routeUrl: '',
@@ -263,12 +276,16 @@
 
   /**
    * The stored shortcut, normalized; the default when the preference is absent.
-   * Read lazily from `state.prefs` so a popup write applies on the next keydown
-   * without a second mirrored field to keep in step.
+   * Normalized once per preference write (`applyPrefs`, which every path that
+   * assigns `state.prefs` also calls) rather than on every keydown: the parse
+   * spreads and scans the key table twice per press, and only a popup write
+   * can change the answer.
    */
-  function shortcutSpec() {
-    if (!SHORTCUT_API || typeof SHORTCUT_API.normalize !== 'function') return SHORTCUT_DEFAULT
-    return SHORTCUT_API.normalize(state.prefs && state.prefs.shortcut) || SHORTCUT_DEFAULT
+  let shortcutSpec = SHORTCUT_DEFAULT
+
+  function cacheShortcutSpec(prefs) {
+    if (!SHORTCUT_API || typeof SHORTCUT_API.normalize !== 'function') return
+    shortcutSpec = SHORTCUT_API.normalize(prefs && prefs.shortcut) || SHORTCUT_DEFAULT
   }
 
   /**
@@ -276,11 +293,16 @@
    * the fallback that makes a custom shortcut work on engines that cannot update
    * a command (Chromium) and the door that stays open if the browser rejected a
    * combination. With no parser loaded it reproduces the original Alt+Shift+A.
+   *
+   * This is `__DSH_SHORTCUT__.matches` against an already-normalized spec: the
+   * recorded keydown is compared straight with the cached string, so a keydown
+   * parses nothing.
    * @param {KeyboardEvent} event
    */
   function isShortcutEvent(event) {
-    if (SHORTCUT_API && typeof SHORTCUT_API.matches === 'function') {
-      return SHORTCUT_API.matches(event, shortcutSpec())
+    if (SHORTCUT_API && typeof SHORTCUT_API.fromEvent === 'function') {
+      const recorded = SHORTCUT_API.fromEvent(event)
+      return recorded !== null && recorded === shortcutSpec
     }
     const key = String(event.key || '').toLowerCase()
     return event.altKey === true && event.shiftKey === true && (event.code === 'KeyA' || key === 'a')
@@ -469,6 +491,7 @@
     }
     const records = orderedRecords()
     const signature = records.map((record) => record.id).join('|')
+    const now = Date.now()
     // Re-resolve when the page or the record set changed, when a placement went
     // stale, or when the marks on the page are not the ones these records want.
     const repaint =
@@ -477,7 +500,14 @@
       state.placements.size !== records.length ||
       records.some((record) => {
         const placement = state.placements.get(record.id)
-        return !placement || !ns.hydrate.isFresh(placement)
+        if (!placement) return true
+        if (ns.hydrate.isFresh(placement)) return false
+        // A node the page detached is searched for on the very next tick. A
+        // pin has no node because the last search already swept the whole
+        // document, so it waits for the backoff instead of sweeping again on
+        // every mutation; see `PIN_REANCHOR_BACKOFF_MS`.
+        if (!placement.target) return now - state.pinResolvedAt >= PIN_REANCHOR_BACKOFF_MS
+        return true
       })
     if (repaint) {
       withObserverPaused(() => ns.hydrate.clearMarks())
@@ -488,6 +518,7 @@
       for (const id of [...state.placements.keys()]) {
         if (!state.records.has(id)) state.placements.delete(id)
       }
+      state.pinResolvedAt = now
     }
     const items = badgeItems()
     ui.setBadges(items)
@@ -2156,6 +2187,7 @@
   function applyPrefs(prefs) {
     state.exitAfterSend = prefs?.exitAfterSend === true
     state.exitOnRightClick = prefs?.exitOnRightClick !== false
+    cacheShortcutSpec(prefs)
     if (ui && typeof ui.setExitGestures === 'function') {
       ui.setExitGestures({ rightClickExit: state.exitOnRightClick })
     }

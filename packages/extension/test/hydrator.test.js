@@ -9,8 +9,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { bootContent, createDocument, FakeElement, FakeText, plain } from './content-harness.js'
 import { test } from 'node:test'
+import vm from 'node:vm'
+import { bootContent, createDocument, FakeElement, FakeText, plain } from './content-harness.js'
 
 /** `<p id="story">The quick brown fox jumps over</p>` as three text nodes. */
 function storyDocument() {
@@ -184,6 +185,90 @@ test('an element nothing resembles lands on a pin', async () => {
   const placement = resolveAnchor(ns, anchor, document)
   assert.equal(placement.method, 'pin')
   assert.deepEqual(plain(placement.pageRect), { x: 8, y: 9, w: 10, h: 11 })
+})
+
+/**
+ * Count the two per-candidate costs of the similarity scan: `cheapText` walks
+ * a candidate's whole subtree, and every Dice comparison builds a bigram map.
+ * `Map` is the realm's intrinsic, so a counting subclass installed on the
+ * realm's global is what `new Map()` resolves to inside the scripts.
+ */
+function countSimilarityWork(ns, context) {
+  const counts = { texts: 0 }
+  const cheapText = ns.dom.cheapText
+  ns.dom.cheapText = (element) => {
+    counts.texts += 1
+    return cheapText(element)
+  }
+  vm.runInContext(
+    `
+    globalThis.__mapsBuilt = 0
+    const NativeMap = globalThis.Map
+    globalThis.Map = class extends NativeMap {
+      constructor(...args) {
+        globalThis.__mapsBuilt += 1
+        super(...args)
+      }
+    }
+    `,
+    context,
+  )
+  return { texts: () => counts.texts, maps: () => vm.runInContext('globalThis.__mapsBuilt', context) }
+}
+
+test('a candidate the cheap parts already rule out never has its text read', async () => {
+  const { document, body } = createDocument()
+  // The twin comes first and scores well; every later button shares only the
+  // tag, so even a perfect text match could not lift it over the twin.
+  const twin = new FakeElement('button', { class: 'btn' })
+  twin.append(new FakeText('Deploy now!'))
+  body.append(twin)
+  for (let index = 0; index < 199; index += 1) {
+    const other = new FakeElement('button', { class: 'other' })
+    other.append(new FakeText(`Other action ${index}`))
+    body.append(other)
+  }
+  const { ns, context } = await bootContent({ document })
+  const work = countSimilarityWork(ns, context)
+  const anchor = {
+    kind: 'element',
+    selectors: {},
+    fingerprint: { tag: 'button', textExcerpt: 'Deploy now', attrs: { class: 'btn' } },
+    rect: { x: 0, y: 0, w: 1, h: 1 },
+  }
+
+  const placement = resolveAnchor(ns, anchor, document)
+  assert.equal(placement.method, 'similarity')
+  assert.equal(placement.target, twin, 'the twin still wins')
+  assert.equal(work.texts(), 1, 'only the twin had its subtree read')
+  assert.equal(work.maps(), 1, 'and only its bigram map was built')
+})
+
+test('a candidate whose text length bounds Dice below the floor skips the bigrams', async () => {
+  const { document, body } = createDocument()
+  // A card-like button with far more text than the excerpt, then the twin,
+  // then one with merely more text: the first and the last are bounded out
+  // of the running before a single bigram is counted.
+  const longText = new FakeElement('button')
+  longText.append(new FakeText('x'.repeat(400)))
+  const twin = new FakeElement('button')
+  twin.append(new FakeText('Deploy now!'))
+  const medium = new FakeElement('button')
+  medium.append(new FakeText('Deploy tomorrow at noon'))
+  body.append(longText, twin, medium)
+  const { ns, context } = await bootContent({ document })
+  const work = countSimilarityWork(ns, context)
+  const anchor = {
+    kind: 'element',
+    selectors: {},
+    fingerprint: { tag: 'button', textExcerpt: 'Deploy now', attrs: {} },
+    rect: { x: 0, y: 0, w: 1, h: 1 },
+  }
+
+  const placement = resolveAnchor(ns, anchor, document)
+  assert.equal(placement.target, twin, 'the twin still wins')
+  assert.equal(work.texts(), 3, 'every candidate had its subtree read')
+  assert.equal(work.maps(), 1, 'only the twin paid for a bigram map')
 })
 
 test('a region follows its anchor element, or stands on its stored rect', async () => {

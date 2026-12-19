@@ -124,6 +124,19 @@
     const markBands = createBandPainter()
     const pendingBands = createBandPainter()
 
+    /**
+     * Write a chip's label only when it changed. `positionLocked` runs on every
+     * scroll event, and rewriting the same text replaces the text node under
+     * the chip, which dirties layout right before the `scrollWidth` read that
+     * places it - a forced synchronous layout per scroll event for a label
+     * that has not moved. An untouched chip answers that read from the
+     * engine's cached layout instead.
+     */
+    function setChipText(chip, label) {
+      if (chip.textContent === label) return
+      chip.textContent = label
+    }
+
     function setHover(info) {
       if (!info || state.hidden) {
         state.hoverVisible = false
@@ -140,7 +153,7 @@
       setVisible(hoverBox, true)
       state.hoverVisible = true
 
-      hoverChip.textContent = String(info.label || '')
+      setChipText(hoverChip, String(info.label || ''))
       // Measure the chip after layout so it never leaves the viewport.
       const chipWidth = Math.min(hoverChip.scrollWidth || 120, size.width - 16)
       let left = rect.x
@@ -262,7 +275,7 @@
         setVisible(lockedBox, true)
       }
 
-      lockedChip.textContent = state.lockedLabel
+      setChipText(lockedChip, state.lockedLabel)
       setVisible(lockedChip, state.lockedLabel !== '')
       if (state.lockedLabel === '') return
       const chipWidth = Math.min(lockedChip.scrollWidth || 120, size.width - 16)

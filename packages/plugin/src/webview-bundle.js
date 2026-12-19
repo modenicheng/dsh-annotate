@@ -2585,8 +2585,32 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     }
   }
 
-  /** Weighted similarity between a stored fingerprint and a live element. */
-  function similarity(anchor, element) {
+  /** How much a perfect text match adds to an element's similarity. */
+  const TEXT_WEIGHT = 0.3
+
+  /**
+   * The highest Dice two strings of these bigram counts can reach: a bigram
+   * of the shorter side matches at most once, so a candidate whose text is
+   * far longer or shorter than the excerpt is bounded well below 1 before a
+   * single bigram is counted.
+   */
+  function diceCeiling(leftGrams, rightGrams) {
+    if (leftGrams < 1 || rightGrams < 1) return 0
+    return (2 * Math.min(leftGrams, rightGrams)) / (leftGrams + rightGrams)
+  }
+
+  /**
+   * Weighted similarity between a stored fingerprint and a live element.
+   *
+   * `floor` is the score a candidate has to beat to be worth remembering. The
+   * text comparison is the expensive part — it walks the candidate's subtree
+   * and builds a bigram map — so once the cheap parts cannot reach the floor
+   * even with a perfect text match, the text is skipped and the partial score
+   * is returned: it loses that comparison either way. Without a floor the
+   * score is always complete.
+   * @param {number} [floor]
+   */
+  function similarity(anchor, element, floor) {
     const fingerprint = anchor.fingerprint || {}
     const attributes = fingerprint.attrs || {}
     const tag = String(element.tagName || '').toLowerCase()
@@ -2609,10 +2633,14 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       for (const name of expectedClasses) if (actualClasses.has(name)) shared += 1
       score += 0.2 * (shared / expectedClasses.length)
     }
+    if (floor !== undefined && score + TEXT_WEIGHT <= floor) return Math.min(1, score)
     const expectedText = text.normalizeWs(fingerprint.textExcerpt || '')
     if (expectedText !== '') {
+      const left = expectedText.slice(0, 200)
       const actualText = ns.dom.cheapText(element).slice(0, 400)
-      score += 0.3 * diceCoefficient(expectedText.slice(0, 200), actualText)
+      const ceiling = diceCeiling(left.length - 1, actualText.length - 1)
+      if (floor !== undefined && score + TEXT_WEIGHT * ceiling <= floor) return Math.min(1, score)
+      score += TEXT_WEIGHT * diceCoefficient(left, actualText)
     }
     return Math.min(1, score)
   }
@@ -2646,8 +2674,11 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       const element = candidates[index]
       if (!element || element.nodeType !== 1) continue
       if (element.id === ns.HOST_ID) continue
-      const score = similarity(anchor, element)
-      if (score > (best ? best.score : MIN_ELEMENT_SCORE)) best = { element, score }
+      // The bar only rises, so a candidate told it early cannot have been
+      // scored past it: see `similarity`.
+      const floor = best ? best.score : MIN_ELEMENT_SCORE
+      const score = similarity(anchor, element, floor)
+      if (score > floor) best = { element, score }
     }
     return best
   }
@@ -4545,6 +4576,19 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     const markBands = createBandPainter()
     const pendingBands = createBandPainter()
 
+    /**
+     * Write a chip's label only when it changed. `positionLocked` runs on every
+     * scroll event, and rewriting the same text replaces the text node under
+     * the chip, which dirties layout right before the `scrollWidth` read that
+     * places it - a forced synchronous layout per scroll event for a label
+     * that has not moved. An untouched chip answers that read from the
+     * engine's cached layout instead.
+     */
+    function setChipText(chip, label) {
+      if (chip.textContent === label) return
+      chip.textContent = label
+    }
+
     function setHover(info) {
       if (!info || state.hidden) {
         state.hoverVisible = false
@@ -4561,7 +4605,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       setVisible(hoverBox, true)
       state.hoverVisible = true
 
-      hoverChip.textContent = String(info.label || '')
+      setChipText(hoverChip, String(info.label || ''))
       // Measure the chip after layout so it never leaves the viewport.
       const chipWidth = Math.min(hoverChip.scrollWidth || 120, size.width - 16)
       let left = rect.x
@@ -4683,7 +4727,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
         setVisible(lockedBox, true)
       }
 
-      lockedChip.textContent = state.lockedLabel
+      setChipText(lockedChip, state.lockedLabel)
       setVisible(lockedChip, state.lockedLabel !== '')
       if (state.lockedLabel === '') return
       const chipWidth = Math.min(lockedChip.scrollWidth || 120, size.width - 16)
@@ -6681,14 +6725,38 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       for (const entry of badgeEntries) positionBadge(entry.node, entry.item.pageRect)
     }
 
+    /**
+     * Whether two item lists would paint the same cards. Compared field by
+     * field rather than through one concatenated signature: a comment runs to
+     * 20 000 characters and the list to 200 items, and the re-anchor tick hands
+     * the same records over again as fresh objects several times a second.
+     * The fields are everything a card shows; positioning is not among them
+     * because `positionAll` repaints that on every scroll anyway.
+     */
+    function sameBadges(before, after) {
+      if (before.length !== after.length) return false
+      for (let index = 0; index < after.length; index += 1) {
+        const left = before[index]
+        const right = after[index]
+        if (
+          left.id !== right.id ||
+          left.index !== right.index ||
+          left.state !== right.state ||
+          left.comment !== right.comment ||
+          left.note !== right.note ||
+          (left.target || '') !== (right.target || '')
+        ) {
+          return false
+        }
+      }
+      return true
+    }
+
     function setBadges(items) {
       const list = Array.isArray(items) ? items : []
-      const signature = list
-        .map((item) => `${item.id}:${item.index}:${item.state}:${item.comment}:${item.note}:${item.target || ''}`)
-        .join('|')
+      const unchanged = sameBadges(state.badgeItems, list)
       state.badgeItems = list
-      if (signature !== state.badgeSignature) {
-        state.badgeSignature = signature
+      if (!unchanged) {
         // A respawn (agent note, state change) must not tear the open card from
         // under the pointer: remember which id was open and re-open it.
         const previous = { open: badgeHover.openId, pinned: badgeHover.pinnedId }
@@ -6886,7 +6954,6 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       markLines: [],
       lockedLabel: '',
       badgeItems: [],
-      badgeSignature: '',
       counts: { total: 0, resolved: 0 },
       /** '' | 'all' | 'resolved': which bulk clear is running. */
       clearing: '',
@@ -7228,6 +7295,17 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
   const SHORTCUT_DEFAULT = SHORTCUT_API && SHORTCUT_API.DEFAULT ? SHORTCUT_API.DEFAULT : 'Alt+Shift+A'
   const document = global.document
   const REHYDRATE_INTERVAL_MS = 250 // ≤ 4 re-anchor passes per second
+  /**
+   * How long a pin waits before its whole-document search runs again. That
+   * search — a text index of the whole body, `anchor.js#textIndexOf` — is the
+   * most expensive thing a re-anchor pass does, and a pin (a placement with no
+   * node) is stale by definition (`hydrator.js#isFresh`), so without a floor a
+   * page that keeps mutating pays for it on every tick for as long as one
+   * annotation stays a pin. The wait caps the frequency, never the effort: the
+   * text coming back later still upgrades the pin, and every `mode: 'all'`
+   * pass (a route refresh, a records broadcast) searches at once.
+   */
+  const PIN_REANCHOR_BACKOFF_MS = 2_000
   // Route changes share the hydrator's coalescing budget: an SPA router can
   // push several history entries while settling on a view, and each refresh
   // clears the page's marks before re-querying.
@@ -7302,6 +7380,8 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     countsSignature: '',
     /** Record ids whose highlights are painted on the page right now; '' when none. */
     markedSignature: '',
+    /** `Date.now()` of the last pass that re-resolved the page; gates a pin's next search. */
+    pinResolvedAt: 0,
     clearing: false,
     /** The URL the currently loaded annotations belong to. */
     routeUrl: '',
@@ -7407,12 +7487,16 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
 
   /**
    * The stored shortcut, normalized; the default when the preference is absent.
-   * Read lazily from `state.prefs` so a popup write applies on the next keydown
-   * without a second mirrored field to keep in step.
+   * Normalized once per preference write (`applyPrefs`, which every path that
+   * assigns `state.prefs` also calls) rather than on every keydown: the parse
+   * spreads and scans the key table twice per press, and only a popup write
+   * can change the answer.
    */
-  function shortcutSpec() {
-    if (!SHORTCUT_API || typeof SHORTCUT_API.normalize !== 'function') return SHORTCUT_DEFAULT
-    return SHORTCUT_API.normalize(state.prefs && state.prefs.shortcut) || SHORTCUT_DEFAULT
+  let shortcutSpec = SHORTCUT_DEFAULT
+
+  function cacheShortcutSpec(prefs) {
+    if (!SHORTCUT_API || typeof SHORTCUT_API.normalize !== 'function') return
+    shortcutSpec = SHORTCUT_API.normalize(prefs && prefs.shortcut) || SHORTCUT_DEFAULT
   }
 
   /**
@@ -7420,11 +7504,16 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
    * the fallback that makes a custom shortcut work on engines that cannot update
    * a command (Chromium) and the door that stays open if the browser rejected a
    * combination. With no parser loaded it reproduces the original Alt+Shift+A.
+   *
+   * This is `__DSH_SHORTCUT__.matches` against an already-normalized spec: the
+   * recorded keydown is compared straight with the cached string, so a keydown
+   * parses nothing.
    * @param {KeyboardEvent} event
    */
   function isShortcutEvent(event) {
-    if (SHORTCUT_API && typeof SHORTCUT_API.matches === 'function') {
-      return SHORTCUT_API.matches(event, shortcutSpec())
+    if (SHORTCUT_API && typeof SHORTCUT_API.fromEvent === 'function') {
+      const recorded = SHORTCUT_API.fromEvent(event)
+      return recorded !== null && recorded === shortcutSpec
     }
     const key = String(event.key || '').toLowerCase()
     return event.altKey === true && event.shiftKey === true && (event.code === 'KeyA' || key === 'a')
@@ -7613,6 +7702,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
     }
     const records = orderedRecords()
     const signature = records.map((record) => record.id).join('|')
+    const now = Date.now()
     // Re-resolve when the page or the record set changed, when a placement went
     // stale, or when the marks on the page are not the ones these records want.
     const repaint =
@@ -7621,7 +7711,14 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       state.placements.size !== records.length ||
       records.some((record) => {
         const placement = state.placements.get(record.id)
-        return !placement || !ns.hydrate.isFresh(placement)
+        if (!placement) return true
+        if (ns.hydrate.isFresh(placement)) return false
+        // A node the page detached is searched for on the very next tick. A
+        // pin has no node because the last search already swept the whole
+        // document, so it waits for the backoff instead of sweeping again on
+        // every mutation; see `PIN_REANCHOR_BACKOFF_MS`.
+        if (!placement.target) return now - state.pinResolvedAt >= PIN_REANCHOR_BACKOFF_MS
+        return true
       })
     if (repaint) {
       withObserverPaused(() => ns.hydrate.clearMarks())
@@ -7632,6 +7729,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
       for (const id of [...state.placements.keys()]) {
         if (!state.records.has(id)) state.placements.delete(id)
       }
+      state.pinResolvedAt = now
     }
     const items = badgeItems()
     ui.setBadges(items)
@@ -9300,6 +9398,7 @@ globalThis.__DSH_PROTOCOL__ = { PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, protocol
   function applyPrefs(prefs) {
     state.exitAfterSend = prefs?.exitAfterSend === true
     state.exitOnRightClick = prefs?.exitOnRightClick !== false
+    cacheShortcutSpec(prefs)
     if (ui && typeof ui.setExitGestures === 'function') {
       ui.setExitGestures({ rightClickExit: state.exitOnRightClick })
     }

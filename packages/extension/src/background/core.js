@@ -401,8 +401,17 @@
     }
   }
 
+  /**
+   * Status fields that move on every backoff step while nothing a page shows
+   * changes. They are still persisted — `socket.js#restoreBackoff` reads the
+   * retry position back after an event-page restart — but they are no reason
+   * to wake the popup and every tab.
+   */
+  const RETRY_BOOKKEEPING = ['attempts', 'nextRetryAt']
+
   let statusChain = Promise.resolve()
-  let lastStatusFingerprint = ''
+  let lastPersistedFingerprint = ''
+  let lastBroadcastFingerprint = ''
 
   /**
    * Publish the status to storage (the popup paints from it before its first
@@ -419,15 +428,21 @@
   /** @param {string} reason */
   async function deliverStatus(reason) {
     const status = ns.status()
-    const fingerprint = JSON.stringify({ ...status, updatedAt: null, lastPongAt: null })
-    if (fingerprint === lastStatusFingerprint) return
-    lastStatusFingerprint = fingerprint
+    const stable = { ...status, updatedAt: null, lastPongAt: null }
+    const persisted = JSON.stringify(stable)
+    if (persisted === lastPersistedFingerprint) return
+    for (const field of RETRY_BOOKKEEPING) stable[field] = null
+    const broadcast = JSON.stringify(stable)
+    const rebroadcast = broadcast !== lastBroadcastFingerprint
+    lastPersistedFingerprint = persisted
+    lastBroadcastFingerprint = broadcast
     ns.log.debug(`status: ${status.connection}${reason === '' ? '' : ` (${reason})`}`)
     try {
       await browser.storage.local.set({ [ns.msg.STORAGE_KEYS.lastStatus]: status })
     } catch (error) {
       ns.log.warn(`could not persist the bridge status: ${ns.describeError(error)}`)
     }
+    if (!rebroadcast) return
     void ns.notifyExtensionPages(ns.msg.TO_CONTENT.status, status)
     void broadcastStatusToTabs(status)
   }
