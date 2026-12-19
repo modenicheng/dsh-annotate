@@ -1,5 +1,103 @@
 # Changelog
 
+## [1.2.0](https://github.com/modenicheng/dsh-annotate/compare/v1.1.1...v1.2.0) (2026-12-19)
+
+
+### Features
+
+* **plugin:** word the hover card through the Client locale registry ([59048a2](https://github.com/modenicheng/dsh-annotate/commit/59048a2bb0ff29811bd16ec1dead89b917abaf73))
+* **scripts:** check the extension Origin against a running host ([58f84dc](https://github.com/modenicheng/dsh-annotate/commit/58f84dcf84d71ef08177113f390fb2303fd612d9))
+
+
+### Bug Fixes
+
+* **ci:** grant the release draft call the id-token its called jobs declare ([06c72f7](https://github.com/modenicheng/dsh-annotate/commit/06c72f71d7054e30bbb606c7ab8790dc222f8cb3))
+* **client:** read DSH theme palette from body ([53d859a](https://github.com/modenicheng/dsh-annotate/commit/53d859ac64ede055e543aa0442d0ab6e118edfac))
+* **extension:** a deferred crop no longer holds back ready annotations ([f1e4598](https://github.com/modenicheng/dsh-annotate/commit/f1e4598af6d78cb91d18c0086d39609bdc446929))
+* **extension:** a superseded or withdrawn pick is not revived while it chooses its tab ([c553e63](https://github.com/modenicheng/dsh-annotate/commit/c553e63406837b9c78580e4964787fdbef469a88))
+* **extension:** detect SPA navigation without patching history from the isolated world ([cb15abd](https://github.com/modenicheng/dsh-annotate/commit/cb15abdb3fd79fdefd788ce8f7b3addf037ddcdd))
+* **extension:** do not retry a crop the browser refuses for lack of permission ([412c731](https://github.com/modenicheng/dsh-annotate/commit/412c731ade31277fd6b36185cbbea8f6db02cdc1))
+* **extension:** ignore stale directory listings ([2149e63](https://github.com/modenicheng/dsh-annotate/commit/2149e6341f741d09d258ad0863b0be7843fd7b45))
+* **extension:** keep MAIN-world scripts out of repair reinjection ([1ac31c5](https://github.com/modenicheng/dsh-annotate/commit/1ac31c5732d4eee8d8f9e61d2a0345121fcf1cf9))
+* **extension:** keep the HTTP status when a locator port answers a non-JSON body ([8edb415](https://github.com/modenicheng/dsh-annotate/commit/8edb4153b05e8dd47f6e76776d7d6e61ee4f61a6))
+* **extension:** re-attach the mutation observer after body replacement ([046f0f6](https://github.com/modenicheng/dsh-annotate/commit/046f0f67a8e7c1a6a3469f1b8c3f2b62f244df04))
+* **extension:** refuse late crops from a different document ([ecc8638](https://github.com/modenicheng/dsh-annotate/commit/ecc86382fda89c51ca91a10f0be0d5e31a854083))
+* **hooks:** let merge and revert commits through commit-msg ([b20039a](https://github.com/modenicheng/dsh-annotate/commit/b20039ad71d6ee3c81a51b32cbf5ec11f0722f7c))
+* **plugin:** admit extension-facing routes past the DSH 0.3 webserver fence ([107b19c](https://github.com/modenicheng/dsh-annotate/commit/107b19c6e45a1d1446c3919a1210874670987869))
+* **plugin:** await the store flush on shutdown ([56b6f74](https://github.com/modenicheng/dsh-annotate/commit/56b6f74dc070d2e9f7aad4d6f39a362ebb7d2b04))
+* **plugin:** check the attachment service for the method being called ([c27e3f2](https://github.com/modenicheng/dsh-annotate/commit/c27e3f21e85e048ae62e7db4af6503b09d07dd62))
+* **plugin:** keep seq monotonic across compaction ([677198a](https://github.com/modenicheng/dsh-annotate/commit/677198a7bf45fb3f8183daa2c67c5420288dd6f3))
+* **plugin:** keep the host alive when the annotation store write fails ([078eb18](https://github.com/modenicheng/dsh-annotate/commit/078eb18c063e39600ff4b2d04a98d2c21c7b4f4d))
+* **plugin:** retry a failed annotation read after thirty seconds ([aad7756](https://github.com/modenicheng/dsh-annotate/commit/aad77569139b8528979b90a90d945fec1fd005c3))
+* **plugin:** serialize queue pulls and guard the draft write by revision ([5a92875](https://github.com/modenicheng/dsh-annotate/commit/5a92875e42781c47e11070bc2de07de4ca19c7b7))
+* **plugin:** snapshot deleteWhere inside the serialized section ([f747bce](https://github.com/modenicheng/dsh-annotate/commit/f747bce580c79358513b3ff6cbd6915e4a7c4a40))
+* **plugin:** stop annotate_clear from deleting what deleteWhere removed ([8c0f0fc](https://github.com/modenicheng/dsh-annotate/commit/8c0f0fce6630d2b9a2c3d8406fe1498a0928cfc5))
+* **plugin:** strip host fields from tool broadcasts ([6dc3dfd](https://github.com/modenicheng/dsh-annotate/commit/6dc3dfd804028a00e925743bc06efa79c31138bf))
+* **plugin:** support DSH 0.3.0-rc.2 ([f8bc732](https://github.com/modenicheng/dsh-annotate/commit/f8bc732e4c14d6e5e1ad8c428bfcd77b74f6c13d))
+* **plugin:** use Connection.admit for page-route admission ([3adf538](https://github.com/modenicheng/dsh-annotate/commit/3adf5386dc76fd5ed2a389ed733809d587eee94b))
+* **protocol:** align the frame budget with the bridge maxPayload ([6ff2388](https://github.com/modenicheng/dsh-annotate/commit/6ff2388e66a505cc3d838e1215070aafb346f8c2))
+* **protocol:** enforce comment, id and anchor bounds on mutate ([877951c](https://github.com/modenicheng/dsh-annotate/commit/877951cece7f75b753ba272020b5a0765ebc885b))
+* **protocol:** validate server frame payloads ([f714c39](https://github.com/modenicheng/dsh-annotate/commit/f714c39dd129ac4cd6d1c155b09fc1720bdc07c2))
+* **scripts:** package the extension from a whitelist ([15c823c](https://github.com/modenicheng/dsh-annotate/commit/15c823c1686878512caac571602f4f9107d02e4f))
+* **scripts:** parse syntax in-process when vm modules are available ([f546524](https://github.com/modenicheng/dsh-annotate/commit/f54652452b6e8d05aa904567b44ce102491086c7))
+* **scripts:** skip untracked scratch dirs in check-syntax ([a703ac1](https://github.com/modenicheng/dsh-annotate/commit/a703ac19d4519dfb9aa7473fc4d2c0e09139f293))
+
+
+### Performance
+
+* **background:** stop rebroadcasting status for retry bookkeeping ([5426cc0](https://github.com/modenicheng/dsh-annotate/commit/5426cc0147af28610eb193cfd22ad32622185017))
+* **extension:** back off a pin's whole-document re-anchor ([f81a02c](https://github.com/modenicheng/dsh-annotate/commit/f81a02c72b6c14e7b9c0a49541ff7a9a1e0cd4c8))
+* **extension:** compare badge items field-wise instead of by signature ([6ba7717](https://github.com/modenicheng/dsh-annotate/commit/6ba7717ae6f2987b0c7d7402db2a3ef57da44967))
+* **extension:** keep the overlay chip text untouched while it is unchanged ([a8ff46a](https://github.com/modenicheng/dsh-annotate/commit/a8ff46a9f5247ec79c39c477d804f2183fa378e1))
+* **extension:** parse the shortcut spec when preferences change, not per keydown ([139ffd1](https://github.com/modenicheng/dsh-annotate/commit/139ffd19f7d76e696255a7b46e2f49a5e1b2a765))
+* **extension:** skip the similarity text scan when it cannot win ([f688a3b](https://github.com/modenicheng/dsh-annotate/commit/f688a3bd4f6a5e475267c0d8f08e8f79da4b6352))
+* **protocol:** reuse the mention regex and the frame decoder ([1f05bfc](https://github.com/modenicheng/dsh-annotate/commit/1f05bfc6ffe8a8b89e0a740ec0cd58e54166fc0e))
+
+
+### Documentation
+
+* count Node 26 in the CI matrix ([e316ce1](https://github.com/modenicheng/dsh-annotate/commit/e316ce18a84dc3c07e8357fa161e622bec1592de))
+* **decisions:** record the queue dock's pull serialization and revision guard ([83d159c](https://github.com/modenicheng/dsh-annotate/commit/83d159c921a7d5aaf42bdfa65a0aadef6d8ab8a7))
+* describe the DSH compatibility smoke ([f5b0463](https://github.com/modenicheng/dsh-annotate/commit/f5b0463d1a228728bea10b7b89685cbb2af118f6))
+* **distribution:** describe the release-please path as it runs ([6020618](https://github.com/modenicheng/dsh-annotate/commit/602061807405f7be51d10111492f5098b7bc9bfd))
+* fix the check description, asset note, and plugin page ([45eca36](https://github.com/modenicheng/dsh-annotate/commit/45eca36f9151cc0caf264584049791eaecaf9d18))
+* **plan:** M5's DSH compatibility matrix is dsh-compat.yml (follow-up to [#74](https://github.com/modenicheng/dsh-annotate/issues/74)). ([fb59d7a](https://github.com/modenicheng/dsh-annotate/commit/fb59d7a803306a900536af4544a7511416c85837))
+* **plan:** point the DSH compatibility matrix at dsh-compat.yml ([c1dfe6b](https://github.com/modenicheng/dsh-annotate/commit/c1dfe6b3a84bfac5652a9b4518c222a1d4c88202))
+* **plan:** retire stale milestones and anchors ([9eb0376](https://github.com/modenicheng/dsh-annotate/commit/9eb0376747493bdea1d46cafbe58f41522f7bf8c))
+* **plugin:** list the webview page routes and describe the page gate as it is ([56a8b6f](https://github.com/modenicheng/dsh-annotate/commit/56a8b6f5a3f47d43debcc18f75915c6a09c02fb9))
+* point download links at the latest release ([c99e16a](https://github.com/modenicheng/dsh-annotate/commit/c99e16a8c496a02da040f1b61853aa81d2fd89a2))
+* **privacy:** name the console capture and the picker routes as they are ([776810b](https://github.com/modenicheng/dsh-annotate/commit/776810be16763fa3ccb9a806afd42e9f5b5cb15c))
+* record DSH 0.3.0-rc.2 compatibility ([33213bd](https://github.com/modenicheng/dsh-annotate/commit/33213bdcf9bf1b49df110f95822bcca0cc17463d))
+* record DSH 0.3.0-rc.4 verification with extension Origin ([7873c2c](https://github.com/modenicheng/dsh-annotate/commit/7873c2c7cd1f043b37096ad6db4efa0f5db19c26))
+* state the Node.js requirement per DSH line ([5aba716](https://github.com/modenicheng/dsh-annotate/commit/5aba716a815b75ab349a4cbc2d43e9f90ec189a4))
+
+
+### CI
+
+* add a DSH compatibility smoke matrix ([f7d81e1](https://github.com/modenicheng/dsh-annotate/commit/f7d81e135899ecfcbcea910f60e632ee80500927))
+* align the sync-dev checkout with the other workflows ([9ee909b](https://github.com/modenicheng/dsh-annotate/commit/9ee909bdd8741bc4f466ba4bee3f676df69f770a))
+* drop the unused id-token grant from the release-please build job ([518fead](https://github.com/modenicheng/dsh-annotate/commit/518fead47d04e6af13f0ade0e13854e651aea9f8))
+* pin pnpm 10.34.10 through packageManager ([e682c2e](https://github.com/modenicheng/dsh-annotate/commit/e682c2e2e643d65617ea2ba6c7da00fd630b651d))
+* **plugin:** declare ui-primitives as a client external ([0bfaf6a](https://github.com/modenicheng/dsh-annotate/commit/0bfaf6a9d9f942c1b0a00d65adfee6df0130011d))
+* run the push trigger on main and dev only ([9c3f7a3](https://github.com/modenicheng/dsh-annotate/commit/9c3f7a3bec54baebc11c31632c6cb2b29e9bc2fa))
+* serialise release-please runs ([62796ad](https://github.com/modenicheng/dsh-annotate/commit/62796ad4f591812fda0013866305506544cf03ac))
+* take the smoke matrix's pnpm from packageManager ([3105f46](https://github.com/modenicheng/dsh-annotate/commit/3105f466e26c62b521357bc25a0b9bec9b572ed6))
+* test on Node 26 as well ([375b0b6](https://github.com/modenicheng/dsh-annotate/commit/375b0b60b5481406a0b9331a39340aa038bddf5d))
+
+
+### Internal
+
+* **extension:** drop dead describeHost branch ([52ff26f](https://github.com/modenicheng/dsh-annotate/commit/52ff26f85f1dfab5b7316eefba3301dd4a661118))
+* **extension:** restore the dropped path assertion and lint unused variables as errors ([7593ca3](https://github.com/modenicheng/dsh-annotate/commit/7593ca3888fa2c6cfd83bb7d03635aa4c342e417))
+* **hooks:** read the Biome version from package.json ([c9527b0](https://github.com/modenicheng/dsh-annotate/commit/c9527b0ea41fc414179a8d7d8d635833ccbb2a86))
+* **plugin:** give the mounted webServer context an on stub ([b00a7fd](https://github.com/modenicheng/dsh-annotate/commit/b00a7fdefa1642ede8a1f9f39f47e3dc95366079))
+* **plugin:** navigate created sessions through ctx.get, not a page global ([3b2d61a](https://github.com/modenicheng/dsh-annotate/commit/3b2d61a6c4fc4951825f88d8fba0c6220dd2f11c))
+* **plugin:** share one client.js VM loader across tests ([db2363b](https://github.com/modenicheng/dsh-annotate/commit/db2363b0da2da0a29209e996e4c2994cf2716f43))
+* **plugin:** share one readJson across routes ([2cbd385](https://github.com/modenicheng/dsh-annotate/commit/2cbd3858fda39d2cd081ffff09fb9a06dfb2b173))
+* **protocol:** cover the remaining frames and limits ([d98f1f3](https://github.com/modenicheng/dsh-annotate/commit/d98f1f3bdc9a3b96f280aa9800c1fd43261b465f))
+* **scripts:** add --check to sync-webview-bundle and name it a generated file ([0a4d642](https://github.com/modenicheng/dsh-annotate/commit/0a4d642f725f9d4a4dd5df25b7c728d0bad50d2f))
+* **scripts:** share protocol constants in smoke-ws and clean up ([7326cf5](https://github.com/modenicheng/dsh-annotate/commit/7326cf54a41254b4bfecde179702d3206bfef8ea))
+
 ## [1.1.1](https://github.com/modenicheng/dsh-annotate/compare/v1.1.0...v1.1.1) (2026-12-13)
 
 ### Bug Fixes
