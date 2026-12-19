@@ -301,8 +301,32 @@
     }
   }
 
-  /** Weighted similarity between a stored fingerprint and a live element. */
-  function similarity(anchor, element) {
+  /** How much a perfect text match adds to an element's similarity. */
+  const TEXT_WEIGHT = 0.3
+
+  /**
+   * The highest Dice two strings of these bigram counts can reach: a bigram
+   * of the shorter side matches at most once, so a candidate whose text is
+   * far longer or shorter than the excerpt is bounded well below 1 before a
+   * single bigram is counted.
+   */
+  function diceCeiling(leftGrams, rightGrams) {
+    if (leftGrams < 1 || rightGrams < 1) return 0
+    return (2 * Math.min(leftGrams, rightGrams)) / (leftGrams + rightGrams)
+  }
+
+  /**
+   * Weighted similarity between a stored fingerprint and a live element.
+   *
+   * `floor` is the score a candidate has to beat to be worth remembering. The
+   * text comparison is the expensive part — it walks the candidate's subtree
+   * and builds a bigram map — so once the cheap parts cannot reach the floor
+   * even with a perfect text match, the text is skipped and the partial score
+   * is returned: it loses that comparison either way. Without a floor the
+   * score is always complete.
+   * @param {number} [floor]
+   */
+  function similarity(anchor, element, floor) {
     const fingerprint = anchor.fingerprint || {}
     const attributes = fingerprint.attrs || {}
     const tag = String(element.tagName || '').toLowerCase()
@@ -325,10 +349,14 @@
       for (const name of expectedClasses) if (actualClasses.has(name)) shared += 1
       score += 0.2 * (shared / expectedClasses.length)
     }
+    if (floor !== undefined && score + TEXT_WEIGHT <= floor) return Math.min(1, score)
     const expectedText = text.normalizeWs(fingerprint.textExcerpt || '')
     if (expectedText !== '') {
+      const left = expectedText.slice(0, 200)
       const actualText = ns.dom.cheapText(element).slice(0, 400)
-      score += 0.3 * diceCoefficient(expectedText.slice(0, 200), actualText)
+      const ceiling = diceCeiling(left.length - 1, actualText.length - 1)
+      if (floor !== undefined && score + TEXT_WEIGHT * ceiling <= floor) return Math.min(1, score)
+      score += TEXT_WEIGHT * diceCoefficient(left, actualText)
     }
     return Math.min(1, score)
   }
@@ -362,8 +390,11 @@
       const element = candidates[index]
       if (!element || element.nodeType !== 1) continue
       if (element.id === ns.HOST_ID) continue
-      const score = similarity(anchor, element)
-      if (score > (best ? best.score : MIN_ELEMENT_SCORE)) best = { element, score }
+      // The bar only rises, so a candidate told it early cannot have been
+      // scored past it: see `similarity`.
+      const floor = best ? best.score : MIN_ELEMENT_SCORE
+      const score = similarity(anchor, element, floor)
+      if (score > floor) best = { element, score }
     }
     return best
   }
