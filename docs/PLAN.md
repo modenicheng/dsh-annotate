@@ -478,8 +478,11 @@ is live; the Chrome Web Store listing is still in review (README, Step 2).
 - Release workflow: tag, test, package, draft release, changelog, and publishing
   to npm, AMO, and CWS; prereleases stay off the stores (D16).
 - Install and upgrade documentation, compatibility matrix (Firefox/Zen,
-  Chromium, and DSH versions — today the README's requirement table, verified
-  by hand on 0.2.2-rc.5 and 0.3.0-rc.4; no CI workflow pins DSH versions yet),
+  Chromium, and DSH versions — the README's requirement table for the
+  browsers, and `.github/workflows/dsh-compat.yml` for DSH: a manual run
+  boots a real `dsh web` from each release in its matrix with the plugin
+  linked in and runs `smoke-origin.mjs` and `smoke-ws.mjs` against it,
+  today 0.2.2-rc.5 and 0.3.0-rc.4),
   and a privacy note (no data leaves the machine).
 - Protocol migration: version bump policy, compatibility window, and data
   migration for `queue.jsonl` if the record shape changes. The policy is
