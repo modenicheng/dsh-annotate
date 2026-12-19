@@ -223,7 +223,7 @@ export function createTools({ store, bridge }) {
           },
         })
         if (record === undefined) return { ok: false, id: query.id, state: 'missing' }
-        bridge.broadcast({ t: 'anno.event', type: 'updated', record, seq: store.seq })
+        bridge.broadcastEvent('updated', record, store.seq)
         return { ok: true, id: record.id, state: record.state }
       },
     },
@@ -277,7 +277,7 @@ export function createTools({ store, bridge }) {
           await store.delete(id)
           // Same frame the overlay already listens to, so the badge disappears
           // without waiting for the next snapshot refresh.
-          bridge.broadcast({ t: 'anno.event', type: 'deleted', record: { ...current, id }, seq: store.seq })
+          bridge.broadcastEvent('deleted', { ...current, id }, store.seq)
           deleted.push(id)
         }
         return { deleted, missing }
@@ -381,9 +381,10 @@ export function createTools({ store, bridge }) {
           if (!Number.isNaN(before) && Date.parse(record.createdAt) >= before) return false
           return true
         })
+        // deleteWhere has already written a del event per hit — the same one
+        // delete(id) would — so only the announcement is left to do here.
         for (const record of doomed) {
-          await store.delete(record.id)
-          bridge.broadcast({ t: 'anno.event', type: 'deleted', record, seq: store.seq })
+          bridge.broadcastEvent('deleted', record, store.seq)
         }
         return { removed: doomed.length }
       },

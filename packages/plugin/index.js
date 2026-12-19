@@ -141,8 +141,11 @@ export async function apply(ctx, config = {}) {
       logger.info?.(`annotations: ${patched.id} queued for ${sessionId}`)
     },
     saveImage: async ({ data, mediaType, name }) => {
+      // `AttachmentStore` declares saveImage abstract, so a mounted provider
+      // may lack it; for this caller that is the same "no service" as none,
+      // and a TypeError would not say so.
       const attachments = ctx.get('attachments')
-      if (attachments === undefined) throw new Error('no attachment service is mounted')
+      if (typeof attachments?.saveImage !== 'function') throw new Error('no attachment service is mounted')
       return attachments.saveImage({ data, mediaType, name })
     },
   })
@@ -247,7 +250,7 @@ export async function apply(ctx, config = {}) {
           gate: pageGate,
           readImage: async (ref) => {
             const attachments = ctx.get('attachments')
-            if (attachments === undefined) throw new Error('no attachment service is mounted')
+            if (typeof attachments?.readImage !== 'function') throw new Error('no attachment service is mounted')
             return attachments.readImage(ref)
           },
         }),
@@ -325,12 +328,16 @@ export async function apply(ctx, config = {}) {
   })
 
   ctx.effect(
-    () => () => {
+    () => async () => {
       bridge.cancelAllPicks()
       // A page still holding an event stream would wait on a Host that is gone;
       // closing it makes `EventSource` reconnect to the next one instead.
       events.close()
-      void store.flush()
+      // Cordis awaits an async disposer before the fiber is gone, so the last
+      // appends reach the disk instead of racing the process exit.
+      await store.flush()
+      await queue.flush()
+      await focus.flush()
     },
     'dsh-marker: shutdown',
   )
