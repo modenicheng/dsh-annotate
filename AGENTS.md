@@ -42,6 +42,7 @@ dsh-annotate（产品名 dsh-marker）把日常浏览器里的页面标注变成
 
 - 纯 ESM JavaScript，无构建步骤、无 TypeScript、无新框架。加任何依赖（运行时或开发）先问用户；现状：extension 零依赖，plugin 仅 `ws`。
 - **协议单一事实源**：改 `packages/protocol/src/index.js`，然后 `pnpm run sync-protocol` 重新生成两份副本并随源一起提交。`packages/plugin/src/protocol.js` 与 `packages/extension/src/shared/protocol*.js` 是生成物，不要手改（`check-sync` 会拦）。wire 格式变更需同步升 `PROTOCOL_VERSION` 并更新协议测试。
+- **其它生成物同样不要手改**：`packages/plugin/src/webview-bundle.js` 由 `packages/extension/manifest.json` 与经典 content scripts 经 `pnpm run sync-webview-bundle` 生成（改了扩展的 content script 列表或任一脚本后要重新生成并一起提交），`check-sync` 同样会拦；图标由 `pnpm run icons` 从几何表生成。
 - 格式化交给 Biome（devDependency）：提交前跑 `pnpm run check`（fmt:check + lint + 协议同步 + 语法 + 图标 + 全量测试）。
 - 提交信息走 Conventional Commits，`commit-msg` hook 强制；类型与格式细则见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - 行为改动配测试（`node --test "packages/*/test/*.test.js"`，注意引号让 Node 自己展开 glob）。注释解释 why 而非 what；不留调试输出、临时脚本或 `.tmp-*` 残留。
