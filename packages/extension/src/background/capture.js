@@ -50,6 +50,22 @@
    * shot, and the layer still comes back.
    */
   const HIDE_ACK_TIMEOUT_MS = 500
+  /**
+   * `captureVisibleTab` refusals that no retry can change. Both engines name
+   * the missing permission in every such message, so one word classifies them
+   * all despite the wording differing per engine, version and page type.
+   * Chromium (`permissions_data.cc`, `CanCaptureVisiblePage`) answers "Either
+   * the '<all_urls>' or 'activeTab' permission is required." when the tab
+   * holds no activeTab grant, "Cannot access contents of the page. Extension
+   * manifest must request permission to access the respective host." when
+   * access to the site is withheld, and "The 'activeTab' permission is not in
+   * effect because this extension has not been in invoked." (Chromium's own
+   * wording) for chrome:-scheme pages; Gecko (`ext-tabs.js`) answers "Missing
+   * activeTab permission" or "Missing host permission for the tab". The grant
+   * comes from a user gesture on the tab, which a timer cannot supply, so the
+   * outbox must not spend its retry ladder on it.
+   */
+  const PERMISSION_DENIED = /permission/i
 
   /** @param {number} value @param {number} min @param {number} max */
   function clamp(value, min, max) {
@@ -474,8 +490,10 @@
       })
     } catch (error) {
       // The usual causes are a missing activeTab grant (the user did not
-      // invoke the extension for this tab) and a closed window.
-      return { ok: false, code: 'capture-failed', retryable: true, error: ns.describeError(error) }
+      // invoke the extension for this tab) and a closed window. The former is
+      // final for this tab (`PERMISSION_DENIED`); the latter may pass.
+      const message = ns.describeError(error)
+      return { ok: false, code: 'capture-failed', retryable: !PERMISSION_DENIED.test(message), error: message }
     }
     const capture = splitDataUrl(dataUrl)
     if (capture === null) {

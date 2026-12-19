@@ -494,6 +494,46 @@ test('a submission whose tab already shows another document is queued without a 
   assert.equal(queued.captureAttempts, ns.outbox.MAX_CAPTURE_ATTEMPTS)
 })
 
+test('a submission the browser refuses for lack of permission is queued without a crop to retry', async () => {
+  // Chromium with a shortcut the popup recorded, or site access withheld:
+  // every `captureVisibleTab` is refused, and the refusal is not something
+  // a timer can fix. The comment must go out at once, not after 21.5 s of
+  // retries that each flash the page's layer.
+  const { ns, events, sandbox } = await bootBackground({
+    fetch: async () => ({ ok: true, status: 200, json: async () => healthBody() }),
+  })
+  sandbox.browser.tabs.get = async (tabId) => ({
+    id: tabId,
+    windowId: 1,
+    active: true,
+    url: 'https://example.com/article',
+  })
+  sandbox.browser.tabs.captureVisibleTab = async () => {
+    throw new Error("Either the '<all_urls>' or 'activeTab' permission is required.")
+  }
+
+  const answer = await events.onMessage.listeners[0](
+    {
+      type: 'anno.submit',
+      record: {
+        url: 'https://example.com/article',
+        title: 'Article',
+        anchor: { kind: 'region', pageRect: { x: 1, y: 2, w: 30, h: 40 }, viewportRect: { x: 1, y: 2, w: 30, h: 40 } },
+        comment: 'here',
+      },
+      cropRect: { x: 1, y: 2, w: 30, h: 40 },
+      viewport: { width: 800, height: 600, devicePixelRatio: 1 },
+    },
+    { tab: { id: 1, windowId: 1, url: 'https://example.com/article' } },
+  )
+
+  assert.equal(answer.ok, true)
+  assert.equal(answer.capture.status, 'unavailable')
+  assert.match(answer.capture.error, /permission is required/)
+  assert.equal(answer.record.pageContext.capture.status, 'unavailable')
+  assert.equal(ns.outbox.entries()[0].captureRequest, null, 'nothing is left to retry')
+})
+
 /**
  * A fetch stub that answers like a locator round plus a bridge health route.
  * Anything else is a failure, so a request the chain should not make shows up.
