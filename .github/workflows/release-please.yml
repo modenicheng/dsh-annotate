@@ -30,6 +30,16 @@ permissions:
   # the release-please job's token mintable too, for nothing.
   contents: read
 
+# One release-please run at a time, and never cancelled. Two pushes to main
+# in quick succession — a dev→main merge followed by the Release PR merge —
+# would otherwise run two release-please instances against the same Release
+# PR, tag and draft; the queued run then reads the newer main, and a run is
+# never stopped between tagging and attaching the artifacts. Same policy as
+# release.yml and sync-dev.yml.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
 jobs:
   release-please:
     runs-on: ubuntu-latest
