@@ -408,6 +408,35 @@ signed commits (protected tags are enough), a documentation site, and full
 end-to-end browser automation on every push. One Playwright Chromium load of the
 built target per release, plus a manual Firefox checklist, is the useful subset.
 
+### 4.11 DSH compatibility smoke
+
+A tag build runs the repository's own checks; it cannot tell whether the
+plugin still gets past a real host. `.github/workflows/dsh-compat.yml`
+installs a published `@deepseek-ai/dsh` into `$RUNNER_TEMP`, links
+`packages/plugin` from the checkout into an isolated profile, boots `dsh web`
+on 127.0.0.1:3081, and runs the two smoke scripts against it:
+`scripts/smoke-origin.mjs` — the extension's own requests over raw
+`node:http`, with the `moz-extension://` / `chrome-extension://` Origin the
+DSH 0.3 webserver fence refuses
+([#64](https://github.com/modenicheng/dsh-annotate/pull/64)) — and
+`scripts/smoke-ws.mjs`, the bridge round trip. A unit test cannot boot the
+host, and the Node client `smoke-ws.mjs` uses sends no Origin at all, so this
+is the only automated check of the host's admission.
+
+It runs on `workflow_dispatch` only: each leg installs about 650 packages from
+npm, and the host is published as prereleases. Run it from Actions → "DSH
+compatibility" → Run workflow before a release that touches the plugin's
+routes, after a DSH release that changes the webserver, or when an extension
+user reports a 403. A newly added workflow can be dispatched only once its
+file exists on the default branch, so the first run happens after the first
+`dev→main` merge that carries it.
+
+The matrix at the top of the workflow is the list of DSH versions under test,
+each paired with the Node major that release requires. Add a row when DSH
+ships a release users run; drop one when `engines.dsh` and the README stop
+claiming it. Promoting it to a nightly schedule or a `paths:` trigger on
+`packages/plugin/**` is a one-line change to `on:` once it has proven stable.
+
 ## 5. Support tiers and sequencing
 
 | Tier | Targets | Gate |
