@@ -37,8 +37,8 @@ What the extension reads and what is stored where is the privacy policy:
 
 | You need | Why |
 |---|---|
-| DSH 0.2 or newer, with the Web profile (`dsh web`) or the Desktop app | The plugin attaches to the DSH host's webserver; the extension connects to it there. |
-| Node.js 22 or newer | DSH runs on Node. Nothing in this project is built or compiled on your machine. |
+| DSH 0.2 or newer, with the Web profile (`dsh web`) or the Desktop app (Web profile verified on 0.2.2-rc.5 and 0.3.0-rc.4, including requests that carry the extension's Origin) | The plugin attaches to the DSH host's webserver; the extension connects to it there. |
+| Node.js — whatever your DSH release requires (its `engines.node`): 24.9 or newer for DSH 0.2.2; 24.22.3 or newer within the 24.x line, or 26.13.1 or newer, for DSH 0.3.0 | DSH runs on Node, and this project adds no requirement of its own — its `engines.node >= 22` describes what the plugin's own code needs and what CI tests (Node 22, 24, and 26). Nothing in this project is built or compiled on your machine. |
 | Firefox 128+, Zen, or a Chromium browser (Chrome, Edge 88+, Brave, Vivaldi, Opera, Arc) | For the browser half. Firefox is the fully tested setup; Zen, the Chromium build, and the DSH Desktop app are supported but have had less end-to-end testing. |
 | Both halves on the same machine | The extension connects to `127.0.0.1` only — it cannot reach a DSH instance on another computer. |
 
@@ -100,19 +100,22 @@ the same). Keep the plugin and the extension roughly in step — see
 
 ### Step 2 — Install the browser extension
 
-Download the package for your browser from the current release (built and
-checksummed by CI; nothing is built locally):
+Download the package for your browser from the
+[latest release](https://github.com/modenicheng/dsh-annotate/releases/latest)
+(built and checksummed by CI; nothing is built locally). The zip names carry
+the release version, so they are listed here by pattern — on the release page,
+take the assets whose version matches the tag:
 
-| For | Package (v1.0.0) |
+| For | Package |
 |---|---|
-| Firefox / Zen | [dsh-marker-firefox-1.0.0.zip](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-firefox-1.0.0.zip) |
-| Chromium browsers | [dsh-marker-chromium-1.0.0.zip](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-chromium-1.0.0.zip) |
-| Both, checksums | [checksums.txt](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/checksums.txt) |
+| Firefox / Zen | `dsh-marker-firefox-<version>.zip` (unsigned; see below), and `dsh-marker-firefox-<version>.xpi` (the copy Mozilla signed, attached since v1.1.0) |
+| Chromium browsers | `dsh-marker-chromium-<version>.zip` |
+| Both, checksums | [checksums.txt](https://github.com/modenicheng/dsh-annotate/releases/latest/download/checksums.txt) — the one asset whose name has no version, so this link always resolves to the latest release |
 
 Verify before installing: `sha256sum -c checksums.txt --ignore-missing`
 (macOS: `shasum -a 256 -c checksums.txt`; Windows:
-`certutil -hashfile <file> SHA256`). Newer releases use the same file names
-with the version replaced — see [Releases](https://github.com/modenicheng/dsh-annotate/releases).
+`certutil -hashfile <file> SHA256`). Earlier releases stay listed on the
+[Releases](https://github.com/modenicheng/dsh-annotate/releases) page.
 **Firefox, Zen, and Edge users** can install from their store instead —
 [Mozilla Add-ons](https://addons.mozilla.org/firefox/addon/dsh-marker/)
 for Firefox and Zen, the
@@ -138,8 +141,13 @@ is unsigned — so it loads as a **temporary add-on**:
 2. **Load Temporary Add-on…** → pick the unzipped folder's `manifest.json`.
 
 A temporary add-on disappears when the browser exits; after a restart, load
-it again the same way. One other permanent route exists:
+it again the same way. Two other permanent routes exist:
 
+- The signed copy on the release: since v1.1.0 the AMO lane also attaches
+  `dsh-marker-firefox-<version>.xpi` — built from the same CI-built Firefox
+  target, then signed by Mozilla (attached whenever AMO returns the signed
+  file). `about:addons` → gear menu → **Install Add-on From File…** installs
+  it permanently on release Firefox, with no `about:config` change.
 - Firefox Developer Edition, Nightly, or ESR: set
   `xpinstall.signatures.required` to `false` in `about:config`, rename the
   zip to end in `.xpi`, then `about:addons` → gear menu → **Install Add-on
@@ -302,7 +310,13 @@ by design:
   protocol window and counts — never annotation content.
 - **The web UI routes sit behind DSH's own protections** (Host/Origin checks
   and the browser session the page already holds). The token is never in
-  them: the web page is a different trust anchor from the extension.
+  them: the web page is a different trust anchor from the extension. DSH 0.3
+  runs that same Host/Origin fence in front of every route, anonymous ones
+  included, and it refuses the extension's `moz-extension://` /
+  `chrome-extension://` Origin; the plugin registers ahead of it for the
+  extension-facing routes (`/ext/anno`, health, sessions, session-create,
+  dirs) so the token stays their only admission check, and leaves the web UI
+  routes to the fence.
 - **DSH Desktop `<webview>` isolation.** When running inside DSH Desktop
   (`dsh-app:`), the plugin serves a pre-generated content bundle at
   `/ext/anno/webview/bundle.js` and mediates RPCs at `/ext/anno/webview/rpc`.
@@ -318,9 +332,14 @@ by design:
   port answers one loopback lookup with its current origin and a per-process
   id; it returns no token and no annotation data, and refuses a `Host` that
   is not loopback.
-- **Bounded input.** Frames are capped at 32 MiB, records are validated
-  against `packages/protocol/src/index.js`, and the store only keeps
-  references to screenshots that DSH's own attachment service accepts.
+- **Bounded input.** One screenshot is capped at 32 MiB of base64 and a whole
+  frame at 65 MiB — two screenshots at that cap plus room for the record
+  (`LIMITS.imageBase64Chars` / `LIMITS.frameChars` in
+  `packages/protocol/src/index.js`); the socket accepts twice the frame cap in
+  bytes, so an oversized frame is refused with an `error` frame rather than a
+  1009 disconnect. Records are validated against the same file, and the store
+  only keeps references to screenshots that DSH's own attachment service
+  accepts.
 - **Local storage.** Annotations live under `$DSH_HOME`; nothing leaves the
   machine and there is no telemetry.
 
@@ -430,7 +449,7 @@ On Windows use the same commands in PowerShell, with a Windows path such as
 ```sh
 pnpm run sync-protocol                              # copy the protocol into both consumers
 node --test "packages/*/test/*.test.js"             # works in PowerShell and cmd
-pnpm run check                                      # Biome + sync + syntax + tests
+pnpm run check                                      # Biome + sync + syntax + icons + tests
 node scripts/smoke-ws.mjs ws://127.0.0.1:3080/ext/anno   # verify a booted bridge, no browser needed
 node scripts/smoke-discovery.mjs                    # verify the record + locator of a --port 0 host
 ```

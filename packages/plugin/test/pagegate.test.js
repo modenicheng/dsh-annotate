@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { createPageGate } from '../src/pagegate.js'
+import { createPageGate, hasConnectionFence } from '../src/pagegate.js'
 import { registerEventsRoute, createEventStream } from '../src/events.js'
 import { registerFocusRoute, createFocusStore } from '../src/focus.js'
 import { createMentionQueue, registerQueueRoutes } from '../src/queue.js'
@@ -65,6 +65,39 @@ test('the gate accepts connection.admit() when requestRejection is absent (DSH D
   assert.equal(gate(request({ host: '127.0.0.1:5391', cookie: 'dsh-desktop-session=secret' })), undefined)
   assert.equal(gate(request({ host: '127.0.0.1:5391' })), 401)
   assert.equal(gate(request({ host: '127.0.0.1:5391', 'sec-fetch-site': 'cross-site' })), 403)
+})
+
+test('the gate prefers connection.admit() when both methods exist (DSH 0.3 removed the requestRejection wrapper)', () => {
+  let admitCalls = 0
+  let wrapperCalls = 0
+  const gate = createPageGate({
+    get: (service) =>
+      service === 'connection'
+        ? {
+            admit(req) {
+              admitCalls += 1
+              return req.headers.cookie === 'dsh-session=1' ? { peer: { id: 'p-1' } } : { rejection: 401 }
+            },
+            requestRejection() {
+              wrapperCalls += 1
+              return 403
+            },
+          }
+        : undefined,
+  })
+
+  assert.equal(gate(request({ cookie: 'dsh-session=1' })), undefined)
+  assert.equal(gate(request({})), 401)
+  assert.equal(admitCalls, 2)
+  assert.equal(wrapperCalls, 0, 'the removed wrapper must not be consulted when admit exists')
+})
+
+test('the Connection fence is recognized by either admission method', () => {
+  assert.equal(hasConnectionFence({ admit() {} }), true)
+  assert.equal(hasConnectionFence({ requestRejection() {} }), true)
+  assert.equal(hasConnectionFence({ admit() {}, requestRejection() {} }), true)
+  assert.equal(hasConnectionFence({}), false)
+  assert.equal(hasConnectionFence(undefined), false)
 })
 
 test('the fallback keeps the header check and says so once', () => {

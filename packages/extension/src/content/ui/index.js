@@ -120,7 +120,6 @@
       markLines: [],
       lockedLabel: '',
       badgeItems: [],
-      badgeSignature: '',
       counts: { total: 0, resolved: 0 },
       /** '' | 'all' | 'resolved': which bulk clear is running. */
       clearing: '',

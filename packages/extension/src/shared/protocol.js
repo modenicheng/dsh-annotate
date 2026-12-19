@@ -208,7 +208,17 @@ export const LIMITS = {
   excerptChars: 2_000,
   outerHtmlChars: 4_096,
   quoteChars: 4_000,
+  /** Context either side of a selection quote; the overlay sends 32 each. */
+  quoteContextChars: 64,
   imageBase64Chars: 32 * 1024 * 1024,
+  /**
+   * Whole frame, in characters, on top of the per-field bounds: two
+   * screenshots at the per-image cap plus a mebibyte for the record and
+   * JSON escaping. A frame above it is refused with an `error` frame, so the
+   * transport must accept at least this much (see `MAX_PAYLOAD_BYTES`) or it
+   * drops the socket before the protocol can answer.
+   */
+  frameChars: 2 * 32 * 1024 * 1024 + 1024 * 1024,
   listLimit: 200,
   sessionsLimit: 100,
   /** Chip label carried by a routed mention; presentation only, never identity. */
@@ -222,6 +232,19 @@ export const LIMITS = {
   /** Directory entries one /ext/anno/dirs answer may carry. */
   fsEntries: 500,
 }
+
+/**
+ * Bytes the websocket transport must accept for one frame (`ws` `maxPayload`).
+ *
+ * `ws` counts bytes and closes the socket with 1009 above its limit; the
+ * protocol counts characters and answers with an `error` frame. So the
+ * transport sits above `LIMITS.frameChars` rather than at it: the base64
+ * screenshots are ASCII at one byte per character, and the record — the only
+ * part UTF-8 can inflate, up to three bytes per code unit — fits in the second
+ * half many times over. A frame the protocol refuses is thus never one the
+ * socket drops first; only a frame no conformant client sends reaches 1009.
+ */
+export const MAX_PAYLOAD_BYTES = LIMITS.frameChars * 2
 
 /** Session-create workspace modes, in the order the picker offers them. */
 export const SESSION_CREATE_MODES = ['default', 'existing', 'new']
@@ -308,6 +331,12 @@ export const SERVER_FRAMES = [
   'error',
 ]
 
+/** `anno.ack.state`: a record state, or `deleted` from a delete. */
+const ACK_STATES = [...STATES, 'deleted']
+
+/** `anno.event.type`, in the store's vocabulary. */
+const EVENT_TYPES = ['created', 'updated', 'deleted']
+
 // ── model ───────────────────────────────────────────────────────────────────
 
 const ID_PATTERN = /^an-\d{8}-[0-9a-f]{6}$/
@@ -353,8 +382,29 @@ function isString(value) {
   return typeof value === 'string'
 }
 
+/** @param {unknown} value */
+function isAnnotationId(value) {
+  return isString(value) && ID_PATTERN.test(value)
+}
+
+/**
+ * Record a violation when a string field runs past its bound. Non-strings are
+ * left to the type checks, so one field reports one problem.
+ * @param {string[]} errors
+ * @param {string} field
+ * @param {unknown} value
+ * @param {number} max
+ */
+function boundedString(errors, field, value, max) {
+  if (isString(value) && value.length > max) errors.push(`${field} exceeds ${max} characters`)
+}
+
 /**
  * Validate one anchor and return human-readable violations.
+ *
+ * The text bounds are the ones the overlay already cuts to; a frame that
+ * ignores them is refused here rather than stored, so the host never holds a
+ * selector or excerpt larger than its own limit.
  * @param {unknown} anchor
  * @param {string} [path]
  * @returns {string[]}
@@ -375,21 +425,51 @@ export function validateAnchor(anchor, path = 'anchor') {
     else {
       if (!isString(quote.exact) || quote.exact.length === 0)
         errors.push(`${path}.quote.exact must be a non-empty string`)
+      else boundedString(errors, `${path}.quote.exact`, quote.exact, LIMITS.quoteChars)
       if (!isString(quote.prefix)) errors.push(`${path}.quote.prefix must be a string`)
+      else boundedString(errors, `${path}.quote.prefix`, quote.prefix, LIMITS.quoteContextChars)
       if (!isString(quote.suffix)) errors.push(`${path}.quote.suffix must be a string`)
+      else boundedString(errors, `${path}.quote.suffix`, quote.suffix, LIMITS.quoteContextChars)
+    }
+    if (isPlainObject(anchor.domRange)) {
+      boundedString(errors, `${path}.domRange.blockSelector`, anchor.domRange.blockSelector, LIMITS.selectorChars)
     }
   } else if (anchor.kind === 'element') {
     const selectors = anchor.selectors
     if (!isPlainObject(selectors)) errors.push(`${path}.selectors must be an object`)
-    else if (!isString(selectors.cssPath) && !isString(selectors.xpath) && !isString(selectors.stable)) {
-      errors.push(`${path}.selectors needs at least one of stable|cssPath|xpath`)
+    else {
+      if (!isString(selectors.cssPath) && !isString(selectors.xpath) && !isString(selectors.stable)) {
+        errors.push(`${path}.selectors needs at least one of stable|cssPath|xpath`)
+      }
+      for (const key of ['stable', 'cssPath', 'xpath']) {
+        boundedString(errors, `${path}.selectors.${key}`, selectors[key], LIMITS.selectorChars)
+      }
     }
-    if (!isPlainObject(anchor.fingerprint)) errors.push(`${path}.fingerprint must be an object`)
+    const fingerprint = anchor.fingerprint
+    if (!isPlainObject(fingerprint)) errors.push(`${path}.fingerprint must be an object`)
+    else {
+      boundedString(errors, `${path}.fingerprint.textExcerpt`, fingerprint.textExcerpt, LIMITS.excerptChars)
+      boundedString(errors, `${path}.fingerprint.outerHtmlPreview`, fingerprint.outerHtmlPreview, LIMITS.outerHtmlChars)
+    }
   } else {
     if (!isRect(anchor.pageRect)) errors.push(`${path}.pageRect must be {x,y,w,h} numbers`)
     if (!isRect(anchor.viewportRect)) errors.push(`${path}.viewportRect must be {x,y,w,h} numbers`)
+    if (isPlainObject(anchor.anchorElement)) {
+      boundedString(errors, `${path}.anchorElement.selector`, anchor.anchorElement.selector, LIMITS.selectorChars)
+    }
     if (anchor.intersectingElements !== undefined && !Array.isArray(anchor.intersectingElements)) {
       errors.push(`${path}.intersectingElements must be an array when present`)
+    } else if (Array.isArray(anchor.intersectingElements)) {
+      anchor.intersectingElements.forEach((entry, index) => {
+        if (!isPlainObject(entry)) return
+        boundedString(errors, `${path}.intersectingElements[${index}].selector`, entry.selector, LIMITS.selectorChars)
+        boundedString(
+          errors,
+          `${path}.intersectingElements[${index}].textExcerpt`,
+          entry.textExcerpt,
+          LIMITS.excerptChars,
+        )
+      })
     }
   }
   return errors
@@ -430,7 +510,7 @@ export function validateRecord(record) {
   /** @type {string[]} */
   const errors = []
   if (!isPlainObject(record)) return ['record must be an object']
-  if (!isString(record.id) || !ID_PATTERN.test(record.id)) errors.push('record.id must match an-<yyyymmdd>-<6 hex>')
+  if (!isAnnotationId(record.id)) errors.push('record.id must match an-<yyyymmdd>-<6 hex>')
   if (!isString(record.url) || record.url.length === 0) errors.push('record.url must be a non-empty string')
   else if (record.url.length > LIMITS.urlChars) errors.push(`record.url exceeds ${LIMITS.urlChars} characters`)
   if (!isString(record.comment)) errors.push('record.comment must be a string')
@@ -595,6 +675,14 @@ export function formatAnnoMention(reference) {
 }
 
 /**
+ * One pattern for both mention forms: `@[label](dsh-anno:id)` and the bare
+ * `dsh-anno:id` a paste leaves behind. Compiled once; `String.replace` with a
+ * global pattern starts every call from `lastIndex` 0, so sharing it is safe.
+ */
+const MENTION_PATTERN =
+  /@\[((?:\\.|[^\\\]\n])*)\]\((dsh-anno:([A-Za-z0-9_-]+))\)|(?<![(\w])(dsh-anno:([A-Za-z0-9_-]+))/gu
+
+/**
  * Extract annotation mentions from one text value.
  *
  * Malformed mentions are left exactly as written: a user discussing the syntax
@@ -607,8 +695,7 @@ export function formatAnnoMention(reference) {
 export function parseAnnoText(text) {
   const references = []
   const source = String(text ?? '')
-  const pattern = /@\[((?:\\.|[^\\\]\n])*)\]\((dsh-anno:([A-Za-z0-9_-]+))\)|(?<![(\w])(dsh-anno:([A-Za-z0-9_-]+))/gu
-  const rendered = source.replace(pattern, (match, rawLabel, _markdownUri, markdownId, _bareUri, bareId) => {
+  const rendered = source.replace(MENTION_PATTERN, (match, rawLabel, _markdownUri, markdownId, _bareUri, bareId) => {
     const id = markdownId ?? bareId
     /* istanbul ignore next -- the two-alternative regex always captures exactly one id. */
     if (id === undefined) return match
@@ -627,10 +714,52 @@ function optionalString(value, max = 200) {
   return typeof value === 'string' && value.length <= max
 }
 
+/**
+ * A string when present, with no bound of its own: for host-authored text
+ * (a pick prompt, an error message) the frame budget is the only limit.
+ * @param {unknown} value
+ */
+function optionalText(value) {
+  return value === undefined || isString(value)
+}
+
+/** @param {unknown} value */
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** @param {unknown} value */
+function optionalNumber(value) {
+  return value === undefined || isFiniteNumber(value)
+}
+
+/**
+ * The least the extension needs to keep a record it is shown: an object with
+ * a string id. The record rules are the host's to enforce when it stores.
+ * @param {unknown} record
+ */
+function isWireRecord(record) {
+  return isPlainObject(record) && isString(record.id)
+}
+
 /** @param {unknown} value */
 function optionalBase64(value) {
   if (value === undefined) return true
   return typeof value === 'string' && value.length > 0 && value.length <= LIMITS.imageBase64Chars
+}
+
+/**
+ * One decoder for every frame on the byte path: `decode()` without `stream`
+ * keeps no state between calls. Created on first use rather than at module
+ * scope, so the classic build can be evaluated where `TextDecoder` is absent
+ * (a content script only ever hands over text).
+ */
+let decoder = null
+
+/** @param {Uint8Array} bytes */
+function decodeUtf8(bytes) {
+  decoder ??= new TextDecoder()
+  return decoder.decode(bytes)
 }
 
 /**
@@ -641,8 +770,8 @@ function optionalBase64(value) {
 export function parseClientFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
-    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
-    if (text.length > LIMITS.imageBase64Chars * 2) return { ok: false, reason: 'frame exceeds the size budget' }
+    const text = typeof raw === 'string' ? raw : decodeUtf8(raw)
+    if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)
     } catch {
@@ -682,13 +811,21 @@ export function parseClientFrame(raw) {
       }
       return { ok: true, frame: value }
     case 'anno.mutate': {
-      if (typeof value.id !== 'string') return { ok: false, reason: 'anno.mutate.id is required' }
+      // Only a stored id can be mutated, and every stored id passed
+      // `validateRecord`; anything else is a protocol error, not a miss.
+      if (!isAnnotationId(value.id)) {
+        return { ok: false, reason: 'anno.mutate.id must match an-<yyyymmdd>-<6 hex>' }
+      }
       const actions = ['resolve', 'wont_fix', 'reopen', 'delete', 'edit']
       if (!actions.includes(value.action))
         return { ok: false, reason: `anno.mutate.action must be one of ${actions.join('|')}` }
       if (!optionalString(value.note, LIMITS.noteChars)) return { ok: false, reason: 'note must be a bounded string' }
-      if (value.action === 'edit' && typeof value.comment !== 'string') {
-        return { ok: false, reason: 'edit requires comment' }
+      // Unlike `note`, the comment is what an edit writes, so it is required.
+      if (
+        value.action === 'edit' &&
+        (typeof value.comment !== 'string' || value.comment.length > LIMITS.commentChars)
+      ) {
+        return { ok: false, reason: 'edit requires a bounded comment' }
       }
       return { ok: true, frame: value }
     }
@@ -710,14 +847,21 @@ export function parseClientFrame(raw) {
 
 /**
  * Parse a host frame. The extension uses this to reject a compromised or
- * stale host instead of trusting whatever arrives on the socket.
+ * stale host instead of trusting whatever arrives on the socket, so the
+ * payload is checked the way a client frame is: the fields the extension
+ * branches on, and the same whole-frame budget.
+ *
+ * Only shape, never the record rules: the host lists whatever it stored —
+ * including records written by an older build — and refusing the whole
+ * snapshot over one of them would blank every badge on the page.
  * @param {string | Uint8Array | unknown} raw
  * @returns {{ ok: true, frame: Record<string, any> } | { ok: false, reason: string }}
  */
 export function parseServerFrame(raw) {
   let value = raw
   if (typeof raw === 'string' || raw instanceof Uint8Array) {
-    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+    const text = typeof raw === 'string' ? raw : decodeUtf8(raw)
+    if (text.length > LIMITS.frameChars) return { ok: false, reason: 'frame exceeds the size budget' }
     try {
       value = JSON.parse(text)
     } catch {
@@ -728,7 +872,68 @@ export function parseServerFrame(raw) {
   if (typeof value.t !== 'string' || !SERVER_FRAMES.includes(value.t)) {
     return { ok: false, reason: `unknown server frame type ${JSON.stringify(value.t)}` }
   }
-  return { ok: true, frame: value }
+  if (!optionalString(value.reqId, 120)) return { ok: false, reason: 'reqId must be a short string' }
+
+  switch (value.t) {
+    case 'hello.ok':
+      if (!Number.isInteger(value.version)) return { ok: false, reason: 'hello.ok.version must be an integer' }
+      if (value.minProtocol !== undefined && !Number.isInteger(value.minProtocol)) {
+        return { ok: false, reason: 'hello.ok.minProtocol must be an integer' }
+      }
+      if (!optionalNumber(value.openCount)) return { ok: false, reason: 'hello.ok.openCount must be a number' }
+      if (!optionalString(value.wsPath)) return { ok: false, reason: 'hello.ok.wsPath must be a string' }
+      if (value.caps !== undefined && !isPlainObject(value.caps)) {
+        return { ok: false, reason: 'hello.ok.caps must be an object' }
+      }
+      if (value.activeSessions !== undefined && !Array.isArray(value.activeSessions)) {
+        return { ok: false, reason: 'hello.ok.activeSessions must be an array' }
+      }
+      return { ok: true, frame: value }
+    case 'pong':
+      return { ok: true, frame: value }
+    case 'anno.ack':
+      if (!isAnnotationId(value.id)) return { ok: false, reason: 'anno.ack.id must match an-<yyyymmdd>-<6 hex>' }
+      if (!isFiniteNumber(value.seq)) return { ok: false, reason: 'anno.ack.seq must be a number' }
+      if (!ACK_STATES.includes(value.state)) {
+        return { ok: false, reason: `anno.ack.state must be one of ${ACK_STATES.join('|')}` }
+      }
+      return { ok: true, frame: value }
+    case 'anno.query.ok':
+      if (!Array.isArray(value.records)) return { ok: false, reason: 'anno.query.ok.records must be an array' }
+      if (value.records.length > LIMITS.listLimit) {
+        return { ok: false, reason: `anno.query.ok.records exceeds the list limit of ${LIMITS.listLimit}` }
+      }
+      if (!value.records.every(isWireRecord))
+        return { ok: false, reason: 'anno.query.ok.records must be objects with an id' }
+      if (!optionalNumber(value.openCount)) {
+        return { ok: false, reason: 'anno.query.ok.openCount must be a number' }
+      }
+      return { ok: true, frame: value }
+    case 'anno.event':
+      if (!EVENT_TYPES.includes(value.type)) {
+        return { ok: false, reason: `anno.event.type must be one of ${EVENT_TYPES.join('|')}` }
+      }
+      if (!isFiniteNumber(value.seq)) return { ok: false, reason: 'anno.event.seq must be a number' }
+      if (!isWireRecord(value.record)) return { ok: false, reason: 'anno.event.record must be an object with an id' }
+      return { ok: true, frame: value }
+    case 'pick.request':
+    case 'pick.cancel':
+      if (typeof value.pickId !== 'string' || value.pickId === '' || value.pickId.length > 120) {
+        return { ok: false, reason: `${value.t}.pickId must be a short non-empty string` }
+      }
+      if (value.t === 'pick.cancel') return { ok: true, frame: value }
+      if (![value.mode, value.prompt, value.sessionId].every(optionalText)) {
+        return { ok: false, reason: 'pick.request mode, prompt and sessionId must be strings' }
+      }
+      if (!optionalNumber(value.timeoutMs)) return { ok: false, reason: 'pick.request.timeoutMs must be a number' }
+      return { ok: true, frame: value }
+    default:
+      // `error`: the socket layer shows `code` and `message` when present.
+      if (!optionalText(value.code) || !optionalText(value.message)) {
+        return { ok: false, reason: 'error code and message must be strings' }
+      }
+      return { ok: true, frame: value }
+  }
 }
 
 /** Encode a frame for the wire. */

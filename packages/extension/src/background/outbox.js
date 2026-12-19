@@ -13,7 +13,7 @@
  *   {
  *     record,          // full normalized protocol record
  *     image,           // { b64, mime } | null  (crop, or null while deferred)
- *     captureRequest,  // { tabId, windowId, cropRect, viewport } | null
+ *     captureRequest,  // { tabId, windowId, url, cropRect, viewport } | null
  *     captureAttempts, // crops already attempted
  *     nextCaptureAt,   // epoch ms before which no new crop attempt is made
  *     enqueuedAt,      // epoch ms, keeps FIFO order across restarts
@@ -274,6 +274,12 @@
   /**
    * Flush the queue in order. Concurrent callers share one run; a queue that
    * grew during the run is drained before the promise settles.
+   *
+   * "In order" holds for the entries a pass sends, not for the pass itself:
+   * an entry whose crop retry is not due yet, or just failed and got a new
+   * retry time, is left for the timer and the entries behind it go out. A
+   * tab that is in the background must not hold every later comment for the
+   * 21.5 s of its retry ladder.
    * @param {{ reason?: string }} [options]
    */
   function flush(options = {}) {
@@ -320,7 +326,7 @@
         const wait = Math.max(0, entry.nextCaptureAt - Date.now())
         if (wait > 0) {
           scheduleFlushLater(wait)
-          break // keep FIFO order
+          continue // its turn comes with the timer; the queue behind it moves on
         }
         const captured = await ns.capture.captureRequest(entry.captureRequest)
         if (captured.ok === true) {
@@ -334,6 +340,16 @@
           entry.lastError = null
           ns.log.info(`outbox: late crop captured for ${id}`)
           await persist()
+        } else if (captured.retryable === false) {
+          // No retry can change this one (the tab moved on to another
+          // document, the browser refuses the capture for good): spend the
+          // budget now rather than flashing the page's layer three more times.
+          entry.captureAttempts = MAX_CAPTURE_ATTEMPTS
+          entry.captureRequest = null
+          entry.lastError = captured.error
+          entry.record = ns.capture.withNote(entry.record, { status: 'unavailable', reason: captured.error })
+          ns.log.warn(`outbox: sending ${id} without a crop: ${captured.error}`)
+          await persist()
         } else {
           entry.captureAttempts += 1
           entry.lastError = captured.error
@@ -344,7 +360,7 @@
             await persist()
             ns.log.info(`outbox: crop for ${id} failed (${captured.error}); retrying in ${delay} ms`)
             scheduleFlushLater(delay)
-            break
+            continue // retried by the timer; the queue behind it moves on
           }
           entry.record = ns.capture.withNote(entry.record, { status: 'unavailable', reason: captured.error })
           ns.log.warn(`outbox: sending ${id} without a crop: ${captured.error}`)
@@ -367,8 +383,8 @@
       sent += 1
       ns.log.debug(`outbox: sent ${id} (${reason})`)
 
-      // 3. Wait for the ack before the next entry, so the host sees the queue
-      //    in submission order.
+      // 3. Wait for the ack before the next entry, so the host sees the
+      //    entries of this pass in queue order.
       try {
         await ns.routing.waitForAck(reqId, ACK_TIMEOUT_MS)
       } catch (error) {
@@ -402,6 +418,7 @@
 
   ns.outbox = {
     CAPTURE_RETRY_DELAYS_MS,
+    MAX_CAPTURE_ATTEMPTS,
     MAX_ENTRIES,
     load,
     add,

@@ -15,6 +15,7 @@ import {
   HELLO_TIMEOUT_MS,
   HEALTH_PATH,
   LIMITS,
+  MAX_PAYLOAD_BYTES,
   MIN_PROTOCOL_VERSION,
   PICK_TIMEOUT_MS,
   PING_INTERVAL_MS,
@@ -138,7 +139,12 @@ export function createBridge({
       connection.isAlive = true
     })
     connection.on('message', (data) => {
-      void onMessage(client, data.toString())
+      // The per-request guard below answers a store failure on the socket. This
+      // is the net under it: DSH exits the whole host on an unhandled rejection,
+      // so nothing a frame triggers may be left to reject into the void.
+      onMessage(client, data.toString()).catch((error) => {
+        log.warn(`annotations: message handler failed: ${describeError(error)}`)
+      })
     })
     connection.on('close', () => {
       clearTimeout(client.helloDeadline)
@@ -208,19 +214,38 @@ export function createBridge({
         send(client, { t: 'pong' })
         return
       case 'anno.create':
-        await onCreate(client, frame)
+        await guarded(client, frame, onCreate)
         return
       case 'anno.query':
-        await onQuery(client, frame)
+        await guarded(client, frame, onQuery)
         return
       case 'anno.mutate':
-        await onMutate(client, frame)
+        await guarded(client, frame, onMutate)
         return
       case 'pick.result':
         onPickResult(frame)
         return
       default:
         reject(client, `unhandled frame ${frame.t}`)
+    }
+  }
+
+  /**
+   * Run one store-backed request so that its failure is answered, not thrown.
+   * A write can reject for reasons the host cannot fix (full disk, a file some
+   * editor or scanner holds open), and the extension keeps the annotation in
+   * its outbox until it is acked — so the honest answer is an error frame that
+   * names the request, after which the socket and the host carry on.
+   * @param {any} client
+   * @param {any} frame
+   * @param {(client: any, frame: any) => Promise<void>} handler
+   */
+  async function guarded(client, frame, handler) {
+    try {
+      await handler(client, frame)
+    } catch (error) {
+      log.warn(`annotations: ${frame.t} failed for ${client.clientId || '(anon)'}: ${describeError(error)}`)
+      send(client, { t: 'error', code: 'store', message: describeError(error), reqId: frame.reqId })
     }
   }
 
@@ -339,7 +364,16 @@ export function createBridge({
         patch.resolution = null
         break
       case 'edit':
-        patch.comment = String(frame.comment)
+        // The wire validator bounds the comment first; this is the second
+        // gate for the webview RPC, which calls `mutateRecord` directly.
+        if (typeof frame.comment !== 'string' || frame.comment.length > LIMITS.commentChars) {
+          return {
+            ok: false,
+            code: 'protocol',
+            error: `edit requires a comment of at most ${LIMITS.commentChars} characters`,
+          }
+        }
+        patch.comment = frame.comment
         break
       default:
         return { ok: false, code: 'protocol', error: `unknown mutate action ${String(frame.action)}` }
@@ -453,7 +487,9 @@ export function createBridge({
   function attach(webServer) {
     // `noServer` keeps the HTTP layer owned by DSH: the upgrade route decides
     // which requests become websockets, and `ws` only frames the connection.
-    const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.imageBase64Chars })
+    // The payload limit is the protocol's: a frame the protocol would refuse
+    // with an `error` frame must arrive, not die as 1009 on the framing layer.
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES })
     wss.on('connection', onConnection)
 
     const health = webServer.register({
@@ -497,7 +533,8 @@ export function createBridge({
     // decrypted stream. Nothing here may read `x-forwarded-*` or the request's
     // origin to decide whether to accept the connection — a proxy that
     // terminates TLS is invisible to the handshake, and the token is the only
-    // admission check.
+    // admission check. DSH 0.3 puts its own Origin fence in front of this
+    // handler; `extgate.js` admits the route past it so that stays true.
     const upgrade = webServer.registerUpgrade({
       path: WS_PATH,
       auth: 'anonymous',
@@ -536,6 +573,8 @@ export function createBridge({
   return {
     attach,
     broadcast,
+    /** `broadcast` for one record change: the same fan-out, with the host-only fields stripped. */
+    broadcastEvent,
     createRecord,
     queryRecords,
     mutateRecord,

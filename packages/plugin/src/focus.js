@@ -17,6 +17,7 @@
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { readJsonBody } from './body.js'
 import { FOCUS_PATH } from './protocol.js'
 
 /** How long a focus report stays believable. */
@@ -137,9 +138,8 @@ export function focusedSession(store, now = Date.now()) {
 /**
  * Serve the focus report to the page this Host serves.
  *
- * Like the queue, the gate is the shared page gate — `ctx.connection.
- * requestRejection` where the host provides it, the browser's own same-origin
- * header otherwise.
+ * Like the queue, the gate is the shared page gate — `ctx.connection.admit`
+ * where the host provides it, the browser's own same-origin header otherwise.
  *
  * @param {any} webServer
  * @param {object} options
@@ -178,7 +178,7 @@ export function registerFocusRoute(webServer, { store, gate = headerGate, path =
         send(405, { ok: false, error: 'method' })
         return
       }
-      readJson(request)
+      readJsonBody(request, MAX_BODY_BYTES)
         .then(async (body) => {
           const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
           if (sessionId === '' || sessionId.length > MAX_SESSION_ID_CHARS) {
@@ -189,7 +189,7 @@ export function registerFocusRoute(webServer, { store, gate = headerGate, path =
           send(200, { ok: true, ...next })
         })
         .catch((error) => {
-          send(400, { ok: false, error: 'body', message: messageOf(error) })
+          send(error?.code === 'too-large' ? 413 : 400, { ok: false, error: 'body', message: messageOf(error) })
         })
     },
   })
@@ -217,31 +217,6 @@ function sameOrigin(request) {
  */
 function headerGate(request) {
   return sameOrigin(request) ? undefined : 403
-}
-
-/** @param {any} request */
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    const chunks = []
-    request.on('data', (chunk) => {
-      size += chunk.length
-      if (size > MAX_BODY_BYTES) {
-        reject(new Error('body too large'))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch (error) {
-        reject(error)
-      }
-    })
-    request.on('error', reject)
-  })
 }
 
 /** @param {unknown} error */

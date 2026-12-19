@@ -12,6 +12,7 @@
 
 import { readFile } from 'node:fs/promises'
 
+import { readJsonBody } from './body.js'
 import { focusedSession } from './focus.js'
 import { LIMITS, sameDocument, validateDirsPath, validateSessionCreateRequest } from './protocol.js'
 import { defaultId } from './sessions.js'
@@ -351,37 +352,6 @@ function sendJson(response, status, payload, extraHeaders = {}) {
     ...extraHeaders,
   })
   response.end(JSON.stringify(payload))
-}
-
-function readJsonBody(request, maxBytes) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    let total = 0
-    let done = false
-    const fail = (err) => {
-      if (done) return
-      done = true
-      reject(err)
-    }
-    request.on('data', (chunk) => {
-      if (done) return
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
-      total += buf.length
-      if (total > maxBytes) return fail(Object.assign(new Error('request body too large'), { code: 'too-large' }))
-      chunks.push(buf)
-    })
-    request.on('end', () => {
-      if (done) return
-      done = true
-      try {
-        const text = Buffer.concat(chunks).toString('utf8')
-        resolve(text === '' ? {} : JSON.parse(text))
-      } catch {
-        reject(new Error('invalid json'))
-      }
-    })
-    request.on('error', fail)
-  })
 }
 
 function headerGate(request) {

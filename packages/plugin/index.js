@@ -20,6 +20,7 @@ import { createBridge, tokenMatches } from './src/bridge.js'
 import { createDirBrowser, registerDirsRoute } from './src/dirs.js'
 import { createDiscovery, isIpv4Loopback, shouldLocate } from './src/discovery.js'
 import { createEventStream, registerEventsRoute } from './src/events.js'
+import { registerExtensionAdmission } from './src/extgate.js'
 import { createFocusStore, focusedSession, registerFocusRoute } from './src/focus.js'
 import { startLocator } from './src/locator.js'
 import { createAnnotationMentions } from './src/mentions.js'
@@ -27,7 +28,7 @@ import { createProvisioner, registerProvisionRoutes } from './src/provision.js'
 import { registerPresentationRoutes } from './src/presentation.js'
 import { createMentionQueue, registerQueueRoutes } from './src/queue.js'
 import { createSessionCatalog, registerSessionsRoute } from './src/sessions.js'
-import { createPageGate } from './src/pagegate.js'
+import { createPageGate, hasConnectionFence } from './src/pagegate.js'
 import { createTools } from './src/tools.js'
 import { createDesktopPresence, registerWebviewRoutes } from './src/webview.js'
 import { LOCATE_HOST, describeAnchor, formatAnnoMention } from './src/protocol.js'
@@ -140,8 +141,11 @@ export async function apply(ctx, config = {}) {
       logger.info?.(`annotations: ${patched.id} queued for ${sessionId}`)
     },
     saveImage: async ({ data, mediaType, name }) => {
+      // `AttachmentStore` declares saveImage abstract, so a mounted provider
+      // may lack it; for this caller that is the same "no service" as none,
+      // and a TypeError would not say so.
       const attachments = ctx.get('attachments')
-      if (attachments === undefined) throw new Error('no attachment service is mounted')
+      if (typeof attachments?.saveImage !== 'function') throw new Error('no attachment service is mounted')
       return attachments.saveImage({ data, mediaType, name })
     },
   })
@@ -187,10 +191,19 @@ export async function apply(ctx, config = {}) {
         if (service !== 'connection') return ctx.get(service)
         if (connectionWithAuth !== undefined) return connectionWithAuth
         const raw = ctx.get('connection')
-        return typeof raw?.requestRejection === 'function' ? raw : undefined
+        // DSH 0.3 replaced requestRejection with admit; accept either so a
+        // host that lacks connection.authentication still gets the fence.
+        return hasConnectionFence(raw) ? raw : undefined
       },
       logger,
     })
+
+    // DSH 0.3 runs the host source fence (Host/Origin, `sec-fetch-site`) in
+    // front of every route before its handler gets a turn, and the extension's
+    // `moz-extension://` / `chrome-extension://` Origin fails it. The routes
+    // the extension calls register ahead of that fence so their token is the
+    // admission check again; the page routes below stay behind it.
+    webCtx.effect(() => registerExtensionAdmission(webCtx), 'dsh-marker: extension route admission')
 
     webCtx.effect(() => bridge.attach(webCtx.webServer), 'dsh-marker: /ext/anno bridge')
     webCtx.effect(
@@ -237,7 +250,7 @@ export async function apply(ctx, config = {}) {
           gate: pageGate,
           readImage: async (ref) => {
             const attachments = ctx.get('attachments')
-            if (attachments === undefined) throw new Error('no attachment service is mounted')
+            if (typeof attachments?.readImage !== 'function') throw new Error('no attachment service is mounted')
             return attachments.readImage(ref)
           },
         }),
@@ -315,12 +328,16 @@ export async function apply(ctx, config = {}) {
   })
 
   ctx.effect(
-    () => () => {
+    () => async () => {
       bridge.cancelAllPicks()
       // A page still holding an event stream would wait on a Host that is gone;
       // closing it makes `EventSource` reconnect to the next one instead.
       events.close()
-      void store.flush()
+      // Cordis awaits an async disposer before the fiber is gone, so the last
+      // appends reach the disk instead of racing the process exit.
+      await store.flush()
+      await queue.flush()
+      await focus.flush()
     },
     'dsh-marker: shutdown',
   )

@@ -392,6 +392,9 @@
     const request = {
       tabId: tab.id,
       windowId: typeof tab.windowId === 'number' ? tab.windowId : undefined,
+      // The document the rectangle was measured in: a late crop is refused
+      // once the tab shows another one (`capture.captureRequest`).
+      url,
       cropRect,
       viewport,
     }
@@ -407,14 +410,14 @@
               status: captured.meta.cropped ? 'captured' : 'uncropped',
               ...(captured.meta.reason === undefined ? {} : { reason: captured.meta.reason }),
             }
-          : { status: 'deferred', error: captured.error },
+          : { status: captured.retryable === false ? 'unavailable' : 'deferred', error: captured.error },
     }
   }
 
   /**
    * @param {any} record normalized record
-   * @param {{ tabId: number, windowId?: number, cropRect: any, viewport: any }} request
-   * @param {{ ok: boolean, image?: any, meta?: any, error?: string }} captured
+   * @param {{ tabId: number, windowId?: number, url: string, cropRect: any, viewport: any }} request
+   * @param {{ ok: boolean, image?: any, meta?: any, error?: string, retryable?: boolean }} captured
    */
   function buildOutboxEntry(record, request, captured) {
     const now = Date.now()
@@ -433,6 +436,23 @@
         sendAttempts: 0,
         blocked: false,
         lastError: null,
+      }
+    }
+    if (captured.retryable === false) {
+      // No later attempt can succeed (the tab moved on to another document,
+      // the browser refuses the capture for good), so the comment ships at
+      // once with the reason where the agent reads it instead of sitting in
+      // the queue for the full retry ladder.
+      return {
+        record: ns.capture.withNote(record, { status: 'unavailable', reason: captured.error }),
+        image: null,
+        captureRequest: null,
+        captureAttempts: ns.outbox.MAX_CAPTURE_ATTEMPTS,
+        nextCaptureAt: 0,
+        enqueuedAt: now,
+        sendAttempts: 0,
+        blocked: false,
+        lastError: captured.error ?? null,
       }
     }
     return {
@@ -1013,10 +1033,15 @@
     if (pickId === '') return
     const mode = ['selection', 'element', 'region'].includes(frame.mode) ? frame.mode : 'auto'
     const previous = activePick
-    if (previous !== null) {
+    if (previous !== null && previous.tabId >= 0) {
       void sendToContent(previous.tabId, MSG.TO_CONTENT.pickCancel, { pickId: previous.pickId })
     }
-    activePick = {
+    // The pick is published before its tab is known, so a `pick.cancel` or a
+    // closed socket can find it during the awaits below. Every step after an
+    // await checks that `activePick` is still this object: a withdrawn pick
+    // must not be written to (it would throw) and a newer pick must not be
+    // overwritten or shown twice.
+    const pending = {
       pickId,
       tabId: -1,
       mode,
@@ -1024,14 +1049,17 @@
       timeoutMs: typeof frame.timeoutMs === 'number' ? frame.timeoutMs : PROTOCOL.PICK_TIMEOUT_MS,
       sessionId: typeof frame.sessionId === 'string' ? frame.sessionId : '',
     }
+    activePick = pending
     const target = await choosePickTarget()
+    if (activePick !== pending) return
     if (target === null) {
       activePick = null
       replyPickFailure(pickId, 'no ordinary page is open to point at')
       return
     }
-    activePick.tabId = target.id
+    pending.tabId = target.id
     const delivered = await deliverPick(target.id)
+    if (activePick !== pending) return
     if (!delivered) {
       activePick = null
       replyPickFailure(pickId, 'restricted-page: the foreground tab cannot host the annotation overlay')

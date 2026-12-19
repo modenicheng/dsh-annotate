@@ -520,8 +520,16 @@
    * A selector that survives a rebuild of the DOM around it: an id, or a
    * test-id/name/aria-label that is unique in the document. Deliberately
    * refuses positional paths — `cssPath` already covers those.
+   *
+   * Bounded like `cssPath` and `xpath`, because an id may be any length and
+   * the host refuses a selector past `LIMITS.selectorChars`. Uniqueness is
+   * decided on the whole selector before it is cut.
    */
   function stableSelector(element) {
+    return P.truncate(uniqueStableSelector(element), LIMITS.selectorChars)
+  }
+
+  function uniqueStableSelector(element) {
     const tag = String(element.tagName || '').toLowerCase()
     if (element.id && /^[A-Za-z][\w:.-]*$/.test(element.id)) {
       const candidate = `#${cssEscape(element.id)}`

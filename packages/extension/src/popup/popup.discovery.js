@@ -351,17 +351,6 @@
       return rows
     }
 
-    /** The discovery module's description of one host, when it exports one. */
-    function describeHostRow(host) {
-      if (typeof DISCOVERY?.describeHost !== 'function') return ''
-      try {
-        const described = DISCOVERY.describeHost(host)
-        return typeof described === 'string' ? described : ''
-      } catch {
-        return ''
-      }
-    }
-
     /**
      * The discovered-hosts block (only for more than one host: a single host is
      * already named in the status line), the scan action, and the failure hint.
@@ -439,8 +428,6 @@
         foot.append(choose)
       }
       item.append(foot)
-      const described = describeHostRow(host)
-      if (described !== '') item.title = described
       return item
     }
 

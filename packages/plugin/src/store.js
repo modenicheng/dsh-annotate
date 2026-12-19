@@ -117,7 +117,12 @@ export class AnnotationStore {
    */
   async #write(event) {
     const full = { ...event, ts: new Date().toISOString(), seq: this.seq + 1 }
-    await appendFile(this.file, `${JSON.stringify(full)}\n`, 'utf8')
+    // The leading newline separates this event from whatever precedes it. An
+    // append that fails half way (ENOSPC flushes part of its buffer first) or a
+    // hard kill leaves a line without its terminator, and the next event would
+    // otherwise be fused into that torn line — and lost with it on reload, since
+    // `load()` skips what it cannot parse. Blank lines are never counted.
+    await appendFile(this.file, `\n${JSON.stringify(full)}\n`, 'utf8')
     this.seq = full.seq
     this.lines += 1
     this.#apply(full)
@@ -154,14 +159,16 @@ export class AnnotationStore {
    * @returns {Promise<AnnotationRecord[]>} the removed records
    */
   async deleteWhere(predicate) {
-    const doomed = [...this.records.values()].filter(predicate)
-    if (doomed.length === 0) return doomed
-    await this.#serialize(async () => {
+    return this.#serialize(async () => {
+      // The snapshot is taken when the batch runs, inside the serialized
+      // section. Taken at call time it would miss a put queued ahead of it, and
+      // let a delete queued right behind it append a second del for the same id.
+      const doomed = [...this.records.values()].filter(predicate)
       for (const record of doomed) {
         await this.#write({ op: 'del', id: record.id })
       }
+      return doomed
     })
-    return doomed
   }
 
   /**
@@ -169,9 +176,14 @@ export class AnnotationStore {
    * @returns {Promise<boolean>}
    */
   async delete(id) {
-    if (!this.records.has(id)) return false
-    await this.#serialize(() => this.#write({ op: 'del', id }))
-    return true
+    return this.#serialize(async () => {
+      // Checked here rather than at call time, for the same reason as
+      // deleteWhere's snapshot: a deleteWhere queued ahead may already have
+      // removed the record, and a second del for it would only be noise.
+      if (!this.records.has(id)) return false
+      await this.#write({ op: 'del', id })
+      return true
+    })
   }
 
   /**
@@ -236,7 +248,11 @@ export class AnnotationStore {
     return this.#serialize(async () => {
       if (force && this.lines < COMPACT_MIN_LINES) return false
       const lines = []
-      let seq = 0
+      // Continue the sequence rather than restarting it: `anno.ack`,
+      // `anno.event` and `anno.nudge` all carry seq as a change marker, and a
+      // number that goes backwards makes the next change look older than the
+      // one before it.
+      let seq = this.seq
       for (const [id, record] of this.records) {
         seq += 1
         lines.push(JSON.stringify({ op: 'put', ts: new Date().toISOString(), seq, id, data: record }))

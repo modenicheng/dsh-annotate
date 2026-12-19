@@ -213,18 +213,21 @@ irreversible: a CWS version cannot be deleted, an AMO version cannot be
 withdrawn silently, and a signed XPI cannot be un-signed. If the changelog is
 wrong or an artifact is broken, the tag is already burned.
 
-Recommended:
+Recommended, and as implemented — the triggers are the ones `release.yml`
+(`release: published`, `workflow_call`, `workflow_dispatch`) and
+`release-please.yml` (`push` to `main`) declare:
 
 ```
-push tag vX.Y.Z
-  └─ verify (existing checks + per-target lint + build matrix)
-       └─ build artifacts, generate changelog, create DRAFT GitHub Release
-            └─ human reviews notes + artifacts, clicks Publish
-                 └─ release: published
-                      ├─ npm publish (plugin, with provenance)
-                      ├─ AMO: sign (unlisted) or upload (listed)
-                      ├─ CWS: upload + submit for review
-                      └─ Edge: upload + submit (optional)
+merge the Release PR (release-please: version bump + changelog)
+  └─ release-please tags vX.Y.Z and opens the DRAFT GitHub Release
+       └─ workflow_call → verify (CI checks on the tag, version and ancestry gates)
+            └─ build artifacts once, checksum, attach to the DRAFT
+                 └─ human reviews notes + artifacts, clicks Publish
+                      └─ release: published
+                           ├─ npm publish (plugin, with provenance)
+                           ├─ AMO: upload (listed); the signed XPI is attached to the release
+                           ├─ CWS: upload + submit for review
+                           └─ Edge: upload + submit (optional)
 ```
 
 The draft is the human gate. It also decouples "the code is released" from
@@ -235,7 +238,10 @@ entries are live.
 The implemented pipeline has exactly this shape. `.github/workflows/release.yml`
 is only the dispatcher; the lane bodies live in `.github/actions/`
 (`build-release-artifacts`, `npm-publish`, `amo-submit`, `cws-submit`,
-`fetch-verified-asset`). A tag push or the release-please workflow_call runs `draft`.
+`fetch-verified-asset`). The release-please workflow_call runs `draft` (a
+`workflow_dispatch` replay with `build_draft: true` can run it again); a tag
+push runs nothing, because release-please pushes the tag with `GITHUB_TOKEN`
+and events it creates start no workflow (triggers below).
 Publishing the release runs `channels`, which reduces the store credentials and the
 dry-run flag to booleans because secrets may not appear in `if:` conditions, and
 then the four lanes `npm ∥ amo ∥ cws ∥ edge`, each gated on its own credentials,
@@ -271,10 +277,12 @@ Triggers:
 
 release-please owns the version bump (`release-please-config.json`, package at
 the repository root): it reads the Conventional Commits on `main`, maintains a
-Release PR that bumps `packages/plugin/package.json` and
-`packages/extension/manifest.json` ($.version, through the extra-files JSON
-updater) in the same diff and updates `CHANGELOG.md`. The tag then always
-follows a reviewed diff that already bumped every version source.
+Release PR that bumps the root `package.json` and, through the extra-files JSON
+updater, `packages/plugin/package.json`, `packages/extension/package.json`,
+`packages/protocol/package.json`, and `packages/extension/manifest.json`
+($.version) in the same diff, writes the root `CHANGELOG.md`, and records the
+version in `.release-please-manifest.json`. The tag then always follows a
+reviewed diff that already bumped every version source.
 
 The branch model around it changed without touching it (CONTRIBUTING.md
 §Branches): feature PRs target `dev`, and `main` receives only PRs — a
@@ -288,28 +296,32 @@ version files.
 
 | Artifact | Produced by | Goes to |
 |---|---|---|
-| `dsh-marker-firefox-<v>.zip` | zip of the firefox target | GitHub Release; AMO upload |
-| `dsh-marker-firefox-<v>.xpi` | `web-ext sign --channel unlisted` | beta channel and self-hosting |
-| `dsh-marker-chromium-<v>.zip` | zip of the chromium target | GitHub Release; CWS upload; Edge upload |
-| `dsh-marker-plugin-<v>.tgz` | `npm pack` | GitHub Release; npm |
-| `checksums.txt` | SHA-256 over the above | GitHub Release |
+| `dsh-marker-firefox-<v>.zip` | `zip -r -X` of the firefox target | GitHub Release; AMO upload (listed) |
+| `dsh-marker-firefox-<v>.xpi` | AMO, through `web-ext sign --channel listed`; the AMO lane attaches it to the release when AMO returns the signed file (every release since v1.1.0) | GitHub Release — a permanent install for release Firefox |
+| `dsh-marker-chromium-<v>.zip` | `zip -r -X` of the chromium target | GitHub Release; CWS upload; Edge upload |
+| `dsh-marker-<v>.tgz` | `npm pack` of `packages/plugin` (the package is `dsh-marker`, D23) | GitHub Release; npm |
+| `checksums.txt` | SHA-256 over the zips and the tarball; the AMO lane appends the XPI's line | GitHub Release |
 
-Prerelease builds reuse the same targets, carry a `-beta` suffix in the artifact
-name, and use the beta add-on ID in the gecko manifest. They are never uploaded
-to CWS, and AMO sees them only as unlisted signing under that ID.
+Prerelease builds would reuse the same targets, carry a `-beta` suffix in the
+artifact name, and use the beta add-on ID in the gecko manifest (design only —
+no workflow builds a beta artifact today, §8). They are never uploaded to CWS,
+and AMO sees them only as unlisted signing under that ID.
 
 Build both extension targets from one source tree with a small
 `scripts/build-extension.mjs` that copies the shared files and writes the
 target's `manifest.json` — the same "generated, committed, checked in CI"
 pattern as `sync-protocol.mjs` (D3), not a bundler (D1). Each target directory
-must exclude `package.json`, `test/`, and `dist/`; `web-ext build` will
-otherwise ship them.
+is copied from a whitelist — `manifest.json` plus the `_locales/`, `assets/`,
+`icon/`, and `src/` trees — so `package.json`, `test/`, `dist/`, and any local
+build debris (`web-ext-artifacts/`, `*.xpi`, `.tmp-*`) stay out; the release
+pipeline re-checks the built directories with `build-extension.mjs --verify`
+before zipping (§4.10).
 
-Phase 1 (the tag build) produces both zips and `checksums.txt` and attaches them
-to the **draft** release. The store job downloads those files and submits the
-same bytes; it never rebuilds them (§4.9). A manual first submission downloads
-the same draft asset, so the listing, the release and the store all describe one
-build.
+Phase 1 (the draft build) produces both zips, the tarball, and `checksums.txt`
+and attaches them to the **draft** release. The publish lanes download those
+files and submit the same bytes; they never rebuild them (§4.9). A manual first
+submission downloads the same draft asset, so the listing, the release and the
+store all describe one build.
 
 ### 4.5 Changelog
 
@@ -357,20 +369,28 @@ the package, the tag is spent. Design for it:
 - AMO JWT issuer/secret, CWS OAuth refresh token + item id, Edge API key, npm
   token (or trusted publishing), all in a protected GitHub Environment with
   required reviewers.
-- `permissions: contents: write` only on the job that creates the release; the
-  build jobs get `contents: read`.
+- `permissions: contents: write` only on the jobs that attach release assets —
+  the `draft` job and the AMO lane (signed XPI); every other lane stays at
+  `contents: read`, and the npm lane adds only `id-token: write`.
 - Pin third-party actions by commit SHA and pin `web-ext` to an exact version.
-  Today `packages/extension/package.json` runs `npx web-ext` unpinned; that is a
-  supply-chain hole in the one place that produces signed artifacts.
+  The AMO lane does (`web-ext@10.8.0`, `amo-submit`);
+  `packages/extension/package.json` still shells out to `npx web-ext` for its
+  local `lint`/`run`/`sign` scripts — a maintainer convenience that never
+  produces a shipped artifact.
 
 ### 4.9 Reproducibility, stated honestly
 
-PLAN.md M5 asks for "release artifacts reproducible from a tag". That is
-achievable for the unsigned zips and the npm tarball and **not** achievable for
-the signed XPI, whose signature is produced by AMO and carries its own
-timestamp. Rewrite the criterion as: the unsigned artifacts are rebuilt from the
-tag in CI with a published checksum, and the signed XPI is identified by the
-AMO version and its signing hash. Do not promise byte-identical signed output.
+PLAN.md M5 asked for "release artifacts reproducible from a tag". Stated
+honestly, that holds as *verifiable*, not *byte-identical*: the artifacts are
+built once from the tag in CI and published with `checksums.txt`, and every
+publish lane downloads and verifies those bytes instead of rebuilding (§4.3,
+§4.10). A rebuild is not expected to match — the zips are made with `zip -r -X`,
+which strips extra fields but keeps each entry's mtime, so two builds of the
+same tag differ; the tarball's bytes depend on the npm version that packs it;
+and the signed XPI carries AMO's own signature and timestamp. PLAN.md therefore
+words the criterion as: built once from the tag with published checksums, the
+signed XPI identified by its AMO version and signing hash. Do not promise
+byte-identical output, signed or unsigned.
 
 ### 4.10 Adjacent infrastructure worth having
 
@@ -407,6 +427,35 @@ Deliberately not worth it here: SBOM generation for a five-file extension,
 signed commits (protected tags are enough), a documentation site, and full
 end-to-end browser automation on every push. One Playwright Chromium load of the
 built target per release, plus a manual Firefox checklist, is the useful subset.
+
+### 4.11 DSH compatibility smoke
+
+A tag build runs the repository's own checks; it cannot tell whether the
+plugin still gets past a real host. `.github/workflows/dsh-compat.yml`
+installs a published `@deepseek-ai/dsh` into `$RUNNER_TEMP`, links
+`packages/plugin` from the checkout into an isolated profile, boots `dsh web`
+on 127.0.0.1:3081, and runs the two smoke scripts against it:
+`scripts/smoke-origin.mjs` — the extension's own requests over raw
+`node:http`, with the `moz-extension://` / `chrome-extension://` Origin the
+DSH 0.3 webserver fence refuses
+([#64](https://github.com/modenicheng/dsh-annotate/pull/64)) — and
+`scripts/smoke-ws.mjs`, the bridge round trip. A unit test cannot boot the
+host, and the Node client `smoke-ws.mjs` uses sends no Origin at all, so this
+is the only automated check of the host's admission.
+
+It runs on `workflow_dispatch` only: each leg installs about 650 packages from
+npm, and the host is published as prereleases. Run it from Actions → "DSH
+compatibility" → Run workflow before a release that touches the plugin's
+routes, after a DSH release that changes the webserver, or when an extension
+user reports a 403. A newly added workflow can be dispatched only once its
+file exists on the default branch, so the first run happens after the first
+`dev→main` merge that carries it.
+
+The matrix at the top of the workflow is the list of DSH versions under test,
+each paired with the Node major that release requires. Add a row when DSH
+ships a release users run; drop one when `engines.dsh` and the README stop
+claiming it. Promoting it to a nightly schedule or a `paths:` trigger on
+`packages/plugin/**` is a one-line change to `on:` once it has proven stable.
 
 ## 5. Support tiers and sequencing
 
@@ -446,20 +495,25 @@ pending target.
 
 ### 6.1 The release workflow, and the step that cannot be tokenless
 
-`.github/workflows/release.yml` has two phases. A `v*` tag verifies the tag
-(version match, ancestor of `main`, the CI gate), packs the tarball, and opens a
-**draft** release. Publishing that draft fires the second phase, which downloads
-the tarball from the release, checks its checksum, and publishes those bytes with
-`--provenance`. Nothing reaches the registry before a human clicks Publish, and
-`workflow_dispatch` replays phase 2 for a tag whose publish failed without
-burning a new tag. Phase 2 refuses a prerelease version outright (D16): the tag
-pattern accepts `v0.2.0-rc.1`, the version check does not.
+`.github/workflows/release.yml` has two phases. release-please opens the
+**draft** release for `v*` when it tags, after the Release PR merges; the
+`draft` job it then calls verifies the tag (version match, ancestor of `main`,
+the CI gate), builds the artifacts, packs the tarball, and attaches everything
+to that draft — the workflow never opens a release itself. Publishing that
+draft fires the second phase, which downloads the tarball from the release,
+checks its checksum, and publishes those bytes with `--provenance`. Nothing
+reaches the registry before a human clicks Publish, and `workflow_dispatch`
+replays phase 2 for a tag whose publish failed (or, with `build_draft`, a
+failed draft build) without burning a new tag. A prerelease never reaches
+phase 2 (D16): release-please tags finals only, and the draft build refuses a
+non-numeric manifest version before anything is attached.
 
 Authentication is OIDC trusted publishing; no `NPM_TOKEN` exists in the
 repository. Three details decide whether it works:
 
-- npm must be 11.5.1 or newer. The Node 22 runner image ships npm 10, so the job
-  installs npm before publishing.
+- npm must be 11.5.1 or newer. The lane runs on Node 24 and still installs
+  npm, pinned to exactly 11.5.1 (`npm install -g npm@11.5.1`), because the
+  runner image's bundled npm is not trusted to be new enough.
 - `actions/setup-node` must not receive `registry-url`. With it, setup-node
   writes an `_authToken` line into `.npmrc`, npm prefers that credential over the
   OIDC exchange, and the failure surfaces as `E404` on `PUT`, not as an auth

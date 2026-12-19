@@ -193,4 +193,9 @@ test('acknowledging removes exactly the delivered entries', async (t) => {
   assert.equal((await call(ack, QUEUE_ACK_PATH, { method: 'POST', headers: page, body: '{}' })).status, 400)
   assert.equal((await call(ack, QUEUE_ACK_PATH, { method: 'POST', headers: page, body: 'not json' })).status, 400)
   assert.equal((await call(ack, QUEUE_ACK_PATH, { method: 'POST', body: '{"ids":["an-2"]}' })).status, 403)
+  // An ack over the size budget is answered, not reset.
+  assert.equal(
+    (await call(ack, QUEUE_ACK_PATH, { method: 'POST', headers: page, body: 'x'.repeat(5_000) })).status,
+    413,
+  )
 })

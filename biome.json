@@ -49,7 +49,7 @@
         "useOptionalChain": "off"
       },
       "correctness": {
-        "noUnusedVariables": "on"
+        "noUnusedVariables": "error"
       },
       "style": {
         "useConst": "on"

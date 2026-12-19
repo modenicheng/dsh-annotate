@@ -32,9 +32,10 @@ const HEALTH_BODY = {
 /**
  * Boot the connection layer.
  *
- * @param {{ store?: Record<string, any>, health?: any[] }} [options] a fake
- *   storage area prefilled by the caller, and a queue of health bodies the
- *   fake `fetch` answers with (each popped once, in order).
+ * @param {{ store?: Record<string, any>, health?: any[], fetch?: (url: string) => Promise<any> }} [options]
+ *   a fake storage area prefilled by the caller, a queue of health bodies the
+ *   fake `fetch` answers with (each popped once, in order), or a `fetch` the
+ *   test supplies outright (for answers that are not health bodies).
  */
 async function loadConnection(options = {}) {
   const store = { ...(options.store || {}) }
@@ -49,12 +50,14 @@ async function loadConnection(options = {}) {
     AbortController,
     setTimeout,
     clearTimeout,
-    fetch: async (url) => {
-      fetched.push(String(url))
-      const body = healthQueue.shift()
-      if (body instanceof Error) throw body
-      return { ok: body !== undefined, status: 200, json: async () => body }
-    },
+    fetch:
+      options.fetch ??
+      (async (url) => {
+        fetched.push(String(url))
+        const body = healthQueue.shift()
+        if (body instanceof Error) throw body
+        return { ok: body !== undefined, status: 200, json: async () => body }
+      }),
   }
   sandbox.globalThis = sandbox
   const context = vm.createContext(sandbox)
@@ -76,6 +79,10 @@ async function loadConnection(options = {}) {
   ns.msg = { STORAGE_KEYS: { endpoint: 'anno.endpoint', address: 'anno.address' } }
   ns.setNetState = () => {}
   ns.prefs = {}
+  // `scan()` reads the preference before its round and labels the result with
+  // the mode core.js derives from it; neither is what these tests look at.
+  ns.readPrefs = async () => {}
+  ns.discoveryModeOf = () => 'manual'
   ns.publishStatus = () => Promise.resolve()
   vm.runInContext(await readFile(join(extensionRoot, 'src/background/connection.js'), 'utf8'), context, {
     filename: 'src/background/connection.js',
@@ -187,4 +194,63 @@ test('a newer host whose floor reaches back to this build connects normally', as
   assert.equal(fetched.length, 1, 'one probe answered and was accepted')
   assert.equal(found.error, '')
   assert.equal(found.instanceId, INSTANCE)
+})
+
+/** A non-2xx answer with the given body, the way `fetch` hands it back. */
+function refusal(status, text) {
+  return {
+    ok: false,
+    status,
+    text: async () => text,
+    json: async () => JSON.parse(text),
+  }
+}
+
+test('a locator port answered by another server is reported by status, not as a JSON error', async () => {
+  // 30810-30812 are often taken by another local server, which answers an
+  // HTML 404. `readJson` parsed the body before looking at the status, so
+  // the popup's failure line read "Unexpected token '<' ... is not valid
+  // JSON" and the useful fact - the port is in use - was gone.
+  const page = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Other</title></head></html>'
+  const calls = []
+  const { connection } = await loadConnection({
+    fetch: async (url) => {
+      calls.push(url)
+      return refusal(404, page)
+    },
+  })
+
+  const round = await connection.scan()
+
+  assert.equal(calls.length, 3, 'every locator port was probed')
+  assert.equal(round.hosts.length, 0)
+  assert.equal(round.failures.length, 3)
+  for (const failure of round.failures) {
+    assert.match(failure.error, /^HTTP 404/, 'the status leads the sentence')
+    assert.doesNotMatch(failure.error, /valid JSON|Unexpected token/)
+    // The first 80 characters say what answered, and nothing more.
+    assert.ok(failure.error.length <= 'HTTP 404 ()'.length + 80, failure.error)
+    assert.match(failure.error, /<!DOCTYPE html>/)
+  }
+})
+
+test('a refusal with a JSON body still names the error the host gave', async () => {
+  const { connection } = await loadConnection({ fetch: async () => refusal(503, '{"error":"the store is starting"}') })
+  const round = await connection.scan()
+  assert.equal(round.failures.length, 3)
+  assert.equal(round.failures[0].error, 'HTTP 503 (the store is starting)')
+})
+
+test('a refusal whose body cannot be read is still reported by status', async () => {
+  const { connection } = await loadConnection({
+    fetch: async () => ({
+      ok: false,
+      status: 500,
+      text: async () => {
+        throw new Error('the body stream closed')
+      },
+    }),
+  })
+  const round = await connection.scan()
+  assert.equal(round.failures[0].error, 'HTTP 500')
 })

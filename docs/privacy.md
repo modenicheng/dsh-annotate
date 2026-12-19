@@ -1,6 +1,6 @@
 # Privacy policy
 
-**dsh-marker** — browser extension for Firefox (and Zen) and Chromium-based browsers. Last updated: 2026-11-20.
+**dsh-marker** — browser extension for Firefox (and Zen) and Chromium-based browsers. Last updated: 2026-12-19.
 
 dsh-marker marks text, an element, or a region of a page and hands it to a DeepSeek Harness (DSH)
 instance running on your own computer. No account, no developer server, no service behind it. This
@@ -17,8 +17,11 @@ page states what it reads, where that goes, what it stores, and what it never do
   computed styles, or the 2–3 elements a region overlaps. On a page with saved marks the same limited
   data is read again to keep the numbered badges in place.
 - **One screenshot of the visible tab, when you send a mark**, cropped to it; if the crop fails or
-  the mark is under 4 CSS px, the whole viewport is sent instead.
-- **Uncaught page errors** — the last 10, truncated, kept in memory, sent only with a mark.
+  the mark is under 4 CSS px, the whole viewport is sent instead. A screenshot is at most 32 MiB as
+  base64 and a frame at most 65 MiB; the host refuses anything larger with an error instead of
+  storing it.
+- **Uncaught page errors and unhandled promise rejections** — the last 10, each message cut to
+  500 characters, kept in memory, sent only with a mark.
 - **Your browser's user-agent string**, in the connection handshake.
 
 Not read: form values, `on*` attributes, cookies. On `about:`, extension pages, the PDF viewer,
@@ -30,8 +33,11 @@ All traffic goes to the DSH host you point the extension at — `127.0.0.1:3080`
 address you type in the popup:
 
 - `ws(s)://<host>/ext/anno` — the annotation socket: marks, comments, crops, connection frames.
-- `http(s)://<host>/ext/anno/health` — asks whether to use `ws://` or `wss://` — and
-  `http(s)://<host>/ext/anno/sessions`, the Session list behind the "insert into" picker.
+- `http(s)://<host>/ext/anno/health` — asks whether to use `ws://` or `wss://`;
+  `/ext/anno/sessions`, the Session list behind the "insert into" picker; and, only while that
+  picker creates a Session or a workspace, `/ext/anno/session-create` (the chosen mode, title, and
+  workspace path) and `/ext/anno/dirs` (one directory level of the host machine, requested by
+  path). The token travels in a header on each of these, never in the URL.
 - With automatic discovery on and a port other than 3080, one `GET` to each of
   `http://127.0.0.1:30810–30812/ext/anno/locate`, answering with the host's origin and instance id —
   never a token, never page data.
@@ -83,7 +89,7 @@ that reads a page is the code that is running.
 
 ## 中文
 
-**dsh-marker** — Firefox（含 Zen）与 Chromium 内核浏览器扩展。最后更新：2026-11-20。
+**dsh-marker** — Firefox（含 Zen）与 Chromium 内核浏览器扩展。最后更新：2026-12-19。
 
 dsh-marker 把网页上的一段文字、一个元素或一块区域变成批注，交给本机的 DeepSeek Harness（DSH）。
 没有账号，没有开发者服务器，也没有任何后台服务。下面是它读什么、发到哪里、存什么、不做什么。
@@ -95,9 +101,12 @@ dsh-marker 把网页上的一段文字、一个元素或一块区域变成批注
 扩展页、PDF 阅读器、`view-source:`、`data:` 页面上浮层不启动。
 
 **发到哪里**：只发给弹窗里指向的 DSH 宿主（默认 `127.0.0.1:3080`），路径为 `/ext/anno`（批注）、
-`/ext/anno/health`（决定用 `ws://` 还是 `wss://`）、`/ext/anno/sessions`（会话列表）；开启自动发现
+`/ext/anno/health`（决定用 `ws://` 还是 `wss://`）、`/ext/anno/sessions`（会话列表）；只在选择器新建会话或
+工作区时还会请求 `/ext/anno/session-create`（所选模式、标题、工作区路径）和 `/ext/anno/dirs`（按路径列出宿主机的
+一层目录）；token 一律放在请求头里，不进 URL。开启自动发现
 且端口不是 3080 时，向 `127.0.0.1:30810–30812` 各发一次 `/ext/anno/locate`，只回地址和实例 id。截图
-只在你点发送时截取可见标签页；最近 10 条页面报错和浏览器 User-Agent（仅握手）随批注发出。代码里没有
+只在你点发送时截取可见标签页，单张不超过 32 MiB base64、整帧不超过 65 MiB，超出宿主报错拒收而不保存；
+最近 10 条页面报错（未捕获的错误与未处理的 Promise 拒绝，每条截到 500 字符）和浏览器 User-Agent（仅握手）随批注发出。代码里没有
 别的目的地：无遥测、统计、崩溃上报、广告、CDN、更新服务器或备用地址；清单只授予 `127.0.0.1` 与
 `localhost` 的访问权限。
 

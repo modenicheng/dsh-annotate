@@ -6,11 +6,17 @@ repository: plain ESM JavaScript, no build step, and one runtime dependency
 
 ## Prerequisites
 
-- Node.js 22 or newer (CI runs 22 and 24).
+- Node.js 22 or newer (CI runs 22, 24, and 26).
 - Git, and pnpm so that `pnpm install` can fetch the workspace's one
-  dependency (`ws`, host side).
+  dependency (`ws`, host side). The exact pnpm version is pinned through
+  `packageManager` in the root `package.json`; CI and the release build take
+  it from there, so match it locally (`corepack pnpm` or `npx pnpm@<version>`).
 - Firefox or Zen for extension work. Load the unpacked extension through
   `about:debugging`.
+- The Node 22 floor is for developing this repository only. Running the plugin
+  needs whatever the installed DSH requires (its `engines.node`: `>=24.9.0` on
+  0.2.2, `^24.22.3 || >=26.13.1` on 0.3.0) — see the README's requirement
+  table.
 
 ## Layout
 
@@ -119,3 +125,9 @@ Keep the change focused, add or update tests for behaviour, and make sure
 `pnpm run check` passes locally (or say plainly which command you could not
 run). By contributing you agree to license your work under the MIT license in
 [LICENSE](LICENSE).
+
+A change to the plugin's webserver routes should also be exercised against a
+real `dsh web`: `node scripts/smoke-origin.mjs http://127.0.0.1:3080` sends the
+extension's requests with the extension Origin, and `node scripts/smoke-ws.mjs`
+walks the bridge ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.11; CI runs
+both on demand against the released hosts).

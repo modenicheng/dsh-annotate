@@ -189,6 +189,61 @@ window.__ModuleLoader__.load({
     })()
     const HoverCard = typeof primitives?.HoverCard === 'function' ? primitives.HoverCard : undefined
 
+    /**
+     * The dictionary namespace this plugin owns on the Client locale registry.
+     *
+     * The chip's seat is registered under it, so the renderer hands the chip
+     * the active locale's `t` (and re-renders it on a locale switch). The
+     * `locale/*.json` files beside `package.json` are a different mechanism —
+     * the Host reads their `meta` for the plugin page — and are not reachable
+     * from this script, so the card's own words live here.
+     */
+    const NS = 'dsh-marker'
+
+    /**
+     * The card's own words, in both baseline locales the registry requires
+     * (a namespace registers `zh` and `en` together; every other locale falls
+     * back along its chain to `en`). `{name}` placeholders are the
+     * registry's own template form.
+     */
+    const STRINGS = {
+      zh: {
+        'card.loading': '读取批注…',
+        'card.failed': '这条批注读不出来了（{reason}）',
+        'card.shotAlt': '批注 {id} 的截图',
+        'card.shot': '截图 {size}',
+        'card.mark.region': '区域 {width}×{height}',
+      },
+      en: {
+        'card.loading': 'Reading annotation…',
+        'card.failed': 'This annotation can no longer be read ({reason})',
+        'card.shotAlt': 'Screenshot of annotation {id}',
+        'card.shot': 'Screenshot {size}',
+        'card.mark.region': 'Region {width}×{height}',
+      },
+    }
+
+    /**
+     * Fill a dictionary template. The same replacement the registry applies,
+     * so a card rendered before `apply` bound the registry (or by a renderer
+     * that handed the seat no `t`) still reads in English rather than in keys.
+     * @param {string} template
+     * @param {Record<string, unknown>} [params]
+     */
+    function fill(template, params) {
+      if (params === undefined) return template
+      return template.replace(/\{(\w+)\}/gu, (match, name) => (name in params ? String(params[name]) : match))
+    }
+
+    /**
+     * The registry's bound translate function, once `apply` has one. Stable
+     * identity per namespace, reads the active locale at call time — the form
+     * for callers outside React; a rendered chip takes the `t` prop instead,
+     * which is what re-renders it on a switch.
+     * @type {(key: string, params?: Record<string, unknown>) => string}
+     */
+    let translate = (key, params) => fill(STRINGS.en[key] ?? key, params)
+
     /** @param {string} label */
     function unescapeLabel(label) {
       return label.replace(/\\(.)/gu, '$1')
@@ -362,16 +417,29 @@ window.__ModuleLoader__.load({
      * answered from memory, because the record never changes underneath a
      * transcript.
      *
-     * @type {Map<string, { status: 'loading' | 'ready' | 'failed', item?: any, error?: string }>}
+     * @type {Map<string, { status: 'loading' | 'ready' | 'failed', item?: any, error?: string, at?: number }>}
      */
     const ITEMS = new Map()
     /** In-flight reads, so a hover and a prefetch share one request. @type {Map<string, Promise<any>>} */
     const READING = new Map()
 
+    /**
+     * How long a failed read stays cached.
+     *
+     * A ready record is a fact and is kept for the page's life. A failure is
+     * not: the Host may simply have been restarting. It is kept only long
+     * enough that a hover does not retry on every frame, and the next hover
+     * after this long asks again.
+     */
+    const FAILED_READ_TTL_MS = 30_000
+
     /** @param {string} id */
     function readAnnotation(id) {
       const known = ITEMS.get(id)
-      if (known !== undefined && known.status !== 'loading') return Promise.resolve(known)
+      if (known !== undefined && known.status !== 'loading') {
+        if (known.status === 'failed' && Date.now() - (known.at ?? 0) >= FAILED_READ_TTL_MS) ITEMS.delete(id)
+        else return Promise.resolve(known)
+      }
       const pending = READING.get(id)
       if (pending !== undefined) return pending
       const request = fetch(`${window.location.origin}${ITEM_PATH}?id=${encodeURIComponent(id)}`, {
@@ -387,7 +455,7 @@ window.__ModuleLoader__.load({
           return entry
         })
         .catch((error) => {
-          const entry = { status: 'failed', error: String(error).slice(0, 80) }
+          const entry = { status: 'failed', error: String(error).slice(0, 80), at: Date.now() }
           ITEMS.set(id, entry)
           return entry
         })
@@ -441,8 +509,9 @@ window.__ModuleLoader__.load({
     /**
      * The line that says what was marked: the quote, the element, or the box.
      * @param {any} item
+     * @param {(key: string, params?: Record<string, unknown>) => string} t
      */
-    function markOf(item) {
+    function markOf(item, t) {
       const anchor = item.anchor ?? {}
       if (anchor.kind === 'selection') return { kind: 'selection', text: `“${anchor.quote ?? ''}”` }
       if (anchor.kind === 'element') {
@@ -451,15 +520,18 @@ window.__ModuleLoader__.load({
         return { kind: 'element', text: body === '' ? head : `${head} ${body}` }
       }
       const rect = anchor.rect ?? {}
-      return { kind: 'region', text: `区域 ${Math.round(rect.w ?? 0)}×${Math.round(rect.h ?? 0)}` }
+      return {
+        kind: 'region',
+        text: t('card.mark.region', { width: Math.round(rect.w ?? 0), height: Math.round(rect.h ?? 0) }),
+      }
     }
 
     /**
      * One annotation, as the chip's hover card: the crop the browser took, the
      * page it came from, what was marked, and what the user said about it.
-     * @param {{ id: string }} props
+     * @param {{ id: string, t?: (key: string, params?: Record<string, unknown>) => string }} props
      */
-    function AnnotationCard({ id }) {
+    function AnnotationCard({ id, t = translate }) {
       const [entry, setEntry] = React.useState(() => ITEMS.get(id) ?? { status: 'loading' })
       React.useEffect(() => {
         if (entry.status !== 'loading') return undefined
@@ -472,11 +544,13 @@ window.__ModuleLoader__.load({
         }
       }, [id, entry.status])
 
-      if (entry.status === 'loading') return h('div', { class: 'dsh-anno-card' }, '读取批注…')
-      if (entry.status === 'failed') return h('div', { class: 'dsh-anno-card' }, `这条批注读不出来了（${entry.error}）`)
+      if (entry.status === 'loading') return h('div', { class: 'dsh-anno-card' }, t('card.loading'))
+      if (entry.status === 'failed') {
+        return h('div', { class: 'dsh-anno-card' }, t('card.failed', { reason: entry.error }))
+      }
 
       const item = entry.item
-      const mark = markOf(item)
+      const mark = markOf(item, t)
       const page = pageParts(item.url)
       const bytes = readableBytes(item.image?.bytes ?? 0)
       return h(
@@ -487,7 +561,7 @@ window.__ModuleLoader__.load({
           : h('img', {
               class: 'dsh-anno-card-shot',
               src: `${window.location.origin}${item.image.href}`,
-              alt: `批注 ${id} 的截图`,
+              alt: t('card.shotAlt', { id }),
               decoding: 'async',
             }),
         h(
@@ -509,7 +583,7 @@ window.__ModuleLoader__.load({
           item.intent === undefined ? null : h('span', { class: 'dsh-anno-card-tag' }, item.intent),
           h('span', null, item.state),
           h('span', null, clockOf(item.snapshot?.at ?? item.createdAt)),
-          item.image === undefined ? null : h('span', null, `截图 ${bytes}`),
+          item.image === undefined ? null : h('span', null, t('card.shot', { size: bytes })),
         ),
       )
     }
@@ -520,8 +594,13 @@ window.__ModuleLoader__.load({
      * `title` is the whole mention, a leading decorative glyph, then the label.
      * With `HoverCard` available it becomes the same hover target an official
      * reference is, showing what the user marked instead of just its name.
+     *
+     * `t` is the renderer's locale seat: the chip's seat is registered under
+     * {@link NS}, so a locale switch hands the chip a new `t` and re-renders it;
+     * the card is passed the same function, never a look-up of its own.
+     * @param {{ node: any, raw: string, t?: (key: string, params?: Record<string, unknown>) => string }} props
      */
-    function AnnoReference({ node, raw }) {
+    function AnnoReference({ node, raw, t = translate }) {
       const { id, label } = node.data
       const chip = h(
         'span',
@@ -537,7 +616,7 @@ window.__ModuleLoader__.load({
       if (HoverCard === undefined) return chip
       return h(HoverCard, {
         anchor: chip,
-        content: h(AnnotationCard, { id }),
+        content: h(AnnotationCard, { id, t }),
         inline: true,
         grouped: true,
         openDelayMs: 200,
@@ -607,9 +686,13 @@ window.__ModuleLoader__.load({
       return { text, references, ack }
     }
 
-    /** Tell the Host that these entries are in a composer now. @param {readonly string[]} ids */
-    async function acknowledge(ids) {
-      await fetch(`${window.location.origin}${QUEUE_ACK_PATH}`, {
+    /**
+     * Tell the Host that these entries are in a composer now.
+     * @param {readonly string[]} ids
+     * @param {typeof fetch} [fetchImpl]
+     */
+    async function acknowledge(ids, fetchImpl = (...args) => fetch(...args)) {
+      await fetchImpl(`${window.location.origin}${QUEUE_ACK_PATH}`, {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -634,6 +717,118 @@ window.__ModuleLoader__.load({
         body: JSON.stringify({ sessionId }),
       })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    }
+
+    /**
+     * Whether the snapshot a plan was composed from still describes the editor.
+     *
+     * `input` reaches the dock through React, so it is the composer as of the
+     * last commit, not as of now: a keystroke that landed while this pull's
+     * read was in flight, or the write a previous pull just made, has already
+     * moved the editor before React renders it here. `setDraft` is a wholesale
+     * replacement with no compare-and-swap of its own, so a plan built on a
+     * stale snapshot would silently drop whatever moved — and the entry would
+     * be acknowledged on top of the loss. `captureInsertion` is the one verb on
+     * the actions face that reads the editor synchronously; its `draftRev` is
+     * the live revision the product's own span guards compare against.
+     *
+     * @param {any} state the snapshot the plan was composed from
+     * @param {any} actions the same Session's live input actions
+     * @returns {boolean} whether a wholesale write is safe now
+     */
+    function draftIsCurrent(state, actions) {
+      // A face without the verb, or a state without a revision, is a build
+      // this guard cannot help; delivering beats never delivering.
+      if (typeof actions?.captureInsertion !== 'function') return true
+      if (typeof state?.draftRev !== 'number') return true
+      try {
+        const live = actions.captureInsertion().draftRev
+        return typeof live !== 'number' || live === state.draftRev
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * One Session's queue reader, and the only writer of its queued chips.
+     *
+     * The mount, the stream's `open`, every `mention` nudge, the visibility
+     * listeners, and the repair poll all ask it to pull, so it owns what makes
+     * those asks safe to overlap:
+     *
+     * - Pulls are serialized. One read in flight; a request that arrives
+     *   meanwhile becomes exactly one deferred read after it. Two reads racing
+     *   answer in arbitrary order, and the later plan — composed from a
+     *   snapshot that predates the earlier write — would overwrite the chip
+     *   that write had just placed while its entry was already acknowledged.
+     * - The write is revision-guarded ({@link draftIsCurrent}). A stale round
+     *   is abandoned whole — nothing written, nothing acknowledged — so the
+     *   entry stays the queue's to deliver on the next nudge.
+     *
+     * @param {{
+     *   sessionId: string,
+     *   snapshot: () => { input?: any, inputActions?: any },
+     *   hidden: () => boolean,
+     *   fetch?: typeof fetch,
+     * }} deps
+     */
+    function createQueueDelivery({ sessionId, snapshot, hidden, fetch: fetchImpl = (...args) => fetch(...args) }) {
+      /** @type {Promise<void> | null} */
+      let inFlight = null
+      let rerun = false
+      let stopped = false
+
+      async function run() {
+        // A background tab must not take a delivery meant for the one the
+        // user is looking at: two tabs of the same Session each hold their own
+        // draft, and the queue is a single hand-off.
+        if (hidden()) return trace('hidden')
+        try {
+          const url = `${window.location.origin}${QUEUE_PATH}?session=${encodeURIComponent(sessionId)}`
+          const response = await fetchImpl(url, { credentials: 'same-origin', cache: 'no-store' })
+          if (!response.ok) return trace(`http-${response.status}`)
+          const body = await response.json()
+          const items = Array.isArray(body?.items) ? body.items : []
+          trace(`queue-${items.length}`)
+          if (stopped || items.length === 0) return
+          const { input, inputActions } = snapshot()
+          const plan = composeDraft(input, items)
+          if (plan === undefined) return trace('busy')
+          if (plan.text !== undefined) {
+            if (!draftIsCurrent(input, inputActions)) return trace('stale')
+            // A structured document, not text: this is what makes the editor
+            // build a chip node instead of a run of mention characters.
+            inputActions.setDraft({ text: plan.text, references: plan.references })
+            trace(`appended-${plan.ack.length}`)
+          }
+          if (plan.ack.length > 0) await acknowledge(plan.ack, fetchImpl)
+        } catch (error) {
+          trace(`throw-${String(error).slice(0, 48)}`)
+        }
+      }
+
+      function pull() {
+        if (inFlight !== null) {
+          rerun = true
+          return inFlight
+        }
+        inFlight = run().finally(() => {
+          inFlight = null
+          if (rerun && !stopped) {
+            rerun = false
+            void pull()
+          }
+        })
+        return inFlight
+      }
+
+      return {
+        pull,
+        /** The dock unmounted: a read still in flight must neither write nor be repeated. */
+        stop() {
+          stopped = true
+        },
+      }
     }
 
     /**
@@ -663,33 +858,11 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (typeof sessionId !== 'string' || sessionId === '') return undefined
-        let cancelled = false
-        const pull = async () => {
-          // A background tab must not take a delivery meant for the one the
-          // user is looking at: two tabs of the same Session each hold their own
-          // draft, and the queue is a single hand-off.
-          if (document.visibilityState === 'hidden') return trace('hidden')
-          try {
-            const url = `${window.location.origin}${QUEUE_PATH}?session=${encodeURIComponent(sessionId)}`
-            const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
-            if (!response.ok) return trace(`http-${response.status}`)
-            const body = await response.json()
-            const items = Array.isArray(body?.items) ? body.items : []
-            trace(`queue-${items.length}`)
-            if (cancelled || items.length === 0) return
-            const plan = composeDraft(latest.current.input, items)
-            if (plan === undefined) return trace('busy')
-            if (plan.text !== undefined) {
-              // A structured document, not text: this is what makes the editor
-              // build a chip node instead of a run of mention characters.
-              latest.current.inputActions.setDraft({ text: plan.text, references: plan.references })
-              trace(`appended-${plan.ack.length}`)
-            }
-            if (plan.ack.length > 0) await acknowledge(plan.ack)
-          } catch (error) {
-            trace(`throw-${String(error).slice(0, 48)}`)
-          }
-        }
+        const delivery = createQueueDelivery({
+          sessionId,
+          snapshot: () => latest.current,
+          hidden: () => document.visibilityState === 'hidden',
+        })
         const announce = () => {
           if (document.visibilityState === 'hidden') return
           void reportFocus(sessionId).catch((error) => trace(`focus-${String(error).slice(0, 40)}`))
@@ -699,26 +872,26 @@ window.__ModuleLoader__.load({
             // A (re)connected stream is the one moment events may have been
             // missed, so it re-announces the focus and catches up.
             announce()
-            void pull()
+            void delivery.pull()
             return
           }
-          if (event?.t === 'mention' && event.sessionId === sessionId) void pull()
+          if (event?.t === 'mention' && event.sessionId === sessionId) void delivery.pull()
         }
         const stopListening = listenForEvents(onStreamEvent)
         announce()
-        void pull()
-        const timer = setInterval(() => void pull(), REPAIR_POLL_MS)
+        void delivery.pull()
+        const timer = setInterval(() => void delivery.pull(), REPAIR_POLL_MS)
         // A hidden tab has its timers frozen, so the moment the user comes back
         // is also the moment to look.
         const onVisible = () => {
           if (document.visibilityState !== 'visible') return
           announce()
-          void pull()
+          void delivery.pull()
         }
         document.addEventListener('visibilitychange', onVisible)
         window.addEventListener('focus', onVisible)
         return () => {
-          cancelled = true
+          delivery.stop()
           stopListening()
           clearInterval(timer)
           document.removeEventListener('visibilitychange', onVisible)
@@ -735,18 +908,19 @@ window.__ModuleLoader__.load({
      *
      * The overlay's "new session" target creates a conversation the user is not
      * looking at; without this the mention chip waits in the queue until they
-     * find it in the sidebar. Navigation is best-effort: the primary path is
-     * the `uiWorkspace` service (its `openSession` is what the workspace
-     * browser itself calls); `uiConversation` fallbacks are duck-typed because
-     * their selection APIs are not part of any stable contract, and a build
-     * with none keeps the queued delivery — the chip lands the moment the user
-     * opens the session by hand.
+     * find it in the sidebar. Navigation is best-effort: the `uiWorkspace`
+     * service is what the workspace browser itself calls, read per event so a
+     * service that arrives after `apply` is still found; a build without it
+     * keeps the queued delivery — the chip lands the moment the user opens the
+     * session by hand. The context is read from the closure, never parked on
+     * `window`: the page has no business holding a Cordis context.
+     * @param {any} ctx
      * @param {string} sessionId
      */
-    function navigateToSession(sessionId) {
+    function navigateToSession(ctx, sessionId) {
       if (typeof sessionId === 'string' && sessionId !== '') {
         try {
-          const navigation = window.__DSH_ANNO_CONTEXT__?.get?.('uiWorkspace')
+          const navigation = ctx.get?.('uiWorkspace')
           if (navigation && typeof navigation.openSession === 'function') {
             navigation.openSession(sessionId)
             trace('session-nav')
@@ -756,18 +930,6 @@ window.__ModuleLoader__.load({
           // A closed-over service that threw is the same as none.
         }
       }
-      try {
-        const conversation = window.__DSH_ANNO_CONTEXT__?.uiConversation
-        const opener =
-          conversation && (conversation.openSession ?? conversation.selectSession ?? conversation.navigateToSession)
-        if (typeof opener === 'function') {
-          opener(sessionId)
-          trace('session-nav')
-          return
-        }
-      } catch {
-        // A closed-over service that threw is the same as none.
-      }
       trace('session-nav-unavailable')
     }
 
@@ -775,11 +937,12 @@ window.__ModuleLoader__.load({
      * The page-level listener for created sessions. It is deliberately outside
      * {@link QueuedMentions}: that component only exists for a session the page
      * is already showing, and this event is about one it is not.
+     * @param {any} ctx
      * @returns {() => void} unsubscribe
      */
-    function followCreatedSessions() {
+    function followCreatedSessions(ctx) {
       return listenForEvents((event) => {
-        if (event?.t === 'session') navigateToSession(String(event.sessionId ?? ''))
+        if (event?.t === 'session') navigateToSession(ctx, String(event.sessionId ?? ''))
       })
     }
 
@@ -996,7 +1159,10 @@ window.__ModuleLoader__.load({
       if (typeof window.getComputedStyle !== 'function' || !document.documentElement) {
         return isDshDesktopHost() ? { ...DSH_CHARCOAL_FALLBACK } : {}
       }
-      const style = window.getComputedStyle(document.documentElement)
+      // DSH defines its `--dsw-alias-*` palette on <body>, not <html>: reading
+      // the root only finds inherited font tokens and forces the dark fallback
+      // in the Desktop host regardless of the active theme.
+      const style = window.getComputedStyle(document.body ?? document.documentElement)
       const pick = (...names) => {
         for (const name of names) {
           const val = style.getPropertyValue(name)?.trim()
@@ -1684,9 +1850,17 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'uiConversation'],
+      // `locale` provides the card's words: the dictionary is registered on it
+      // and the chip's seat is bound to it.
+      inject: ['slots', 'uiConversation', 'locale'],
       /** The draft composition this plugin owns; exported for its unit test. */
       composeDraft,
+      /** One Session's serialized, revision-guarded queue reader; exported for its unit test. */
+      createQueueDelivery,
+      /** Host + path label and full URL of one annotation's page; exported for its unit test. */
+      pageParts,
+      /** The hover card's cached annotation read; exported for its unit test. */
+      readAnnotation,
       /** Host `--dsw-*` theme reader; exported for its unit test. */
       readHostThemeTokens,
       /** DSH Desktop renderer detector; exported for its unit test. */
@@ -1700,7 +1874,6 @@ window.__ModuleLoader__.load({
       /** Host/guest RPC sender; exported for its unit test. */
       sendWebviewRpc,
       apply(ctx) {
-        window.__DSH_ANNO_CONTEXT__ = ctx
         mark('data-dsh-anno-hovercard', HoverCard === undefined ? 'unavailable' : 'primitives')
         // One stylesheet for the whole page, removed when the plugin disposes.
         ctx.effect(() => {
@@ -1714,6 +1887,9 @@ window.__ModuleLoader__.load({
         }, 'dsh-marker: chip styles')
 
         ctx.effect(() => ctx.uiConversation.userText.register(annoRule), 'dsh-marker: user-text rule')
+        // The card's dictionary, in the registry the renderer's `t` reads.
+        ctx.effect(() => ctx.locale.register(NS, STRINGS), 'dsh-marker: dictionaries')
+        translate = ctx.locale.bind(NS)
         // The page's stream outlives any one Session: it is opened on the first
         // mounted dock and closed here, with the plugin.
         ctx.effect(
@@ -1724,11 +1900,14 @@ window.__ModuleLoader__.load({
         )
         // "A session was created for something you marked" — switch to it when
         // the build allows, so the chip is in the composer the user lands on.
-        ctx.effect(() => followCreatedSessions(), 'dsh-marker: created-session follow')
+        ctx.effect(() => followCreatedSessions(ctx), 'dsh-marker: created-session follow')
         // Discover and bridge embedded <webview> panels in DSH Desktop.
         ctx.effect(() => mountDesktopAnnotation(), 'dsh-marker: desktop annotation')
         ctx.slots.inject('conversation.user.text.node', function* () {
-          yield ctx.slots.register({ name: 'conversation.user.text.node', key: 'anno', priority: 100 }, AnnoReference)
+          yield ctx.slots.register(
+            { name: 'conversation.user.text.node', key: 'anno', priority: 100, locale: NS },
+            AnnoReference,
+          )
         })
 
         // The composer zone, not the composer dock: it is rendered for the

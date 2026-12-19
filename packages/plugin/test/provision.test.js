@@ -375,6 +375,7 @@ test('the route refuses an invalid body with the validator message', async () =>
     body: JSON.stringify({ mode: 'elsewhere' }),
   })
   assert.equal(badMode.status, 400)
+  assert.equal(svc.__created.length, 0)
 })
 
 test('the route reports host failures without leaking a stack', async () => {
@@ -413,11 +414,13 @@ test('an oversized body is refused without reaching the services', async () => {
   const svc = services()
   const { handler } = mountedProvisioner(svc)
 
-  const { status } = await call(handler, SESSION_CREATE_PATH, {
+  const { status, body } = await call(handler, SESSION_CREATE_PATH, {
     method: 'POST',
     headers: { 'x-anno-token': 'secret' },
     body: 'x'.repeat(5_000),
   })
   assert.equal(status, 500)
+  assert.equal(body.error, 'create')
+  assert.equal(body.message, 'request body too large')
   assert.equal(svc.__created.length, 0)
 })
