@@ -12,22 +12,37 @@
 
 import { execFile } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
-/** Directories that never contain hand-written source worth checking. */
-const SKIP_DIRS = new Set(['.git', '.acl-recovery', '.agents', 'coverage', 'dist', 'node_modules', 'web-ext-artifacts'])
+/**
+ * Directories that never contain hand-written source worth checking. `tmp` is
+ * untracked scratch (promo renders, captured profiles): a broken draft there
+ * must not redden the hook. The others are tool state (`node_modules`,
+ * `.agents` worktrees, `.acl-recovery`) or output (`dist`,
+ * `web-ext-artifacts`, `coverage`).
+ */
+export const SKIP_DIRS = new Set([
+  '.git',
+  '.acl-recovery',
+  '.agents',
+  'coverage',
+  'dist',
+  'node_modules',
+  'tmp',
+  'web-ext-artifacts',
+])
 const EXTENSIONS = new Set(['js', 'mjs', 'cjs'])
 
 /**
  * @param {string} directory
  * @returns {Promise<string[]>}
  */
-async function collect(directory) {
+export async function collect(directory) {
   /** @type {string[]} */
   const files = []
   const entries = await readdir(directory, { withFileTypes: true })
@@ -65,19 +80,30 @@ const PARSER = `
   process.stdout.write(JSON.stringify(failures))
 `
 
-const files = (await collect(root)).sort()
-const { stdout } = await run(process.execPath, ['--experimental-vm-modules', '-e', PARSER, '--', ...files], {
-  cwd: root,
-  maxBuffer: 16 * 1024 * 1024,
-})
+/** Collect, parse, and report; sets the exit code when something does not parse. */
+async function main() {
+  const files = (await collect(root)).sort()
+  const { stdout } = await run(process.execPath, ['--experimental-vm-modules', '-e', PARSER, '--', ...files], {
+    cwd: root,
+    maxBuffer: 16 * 1024 * 1024,
+  })
 
-/** @type {{ file: string, error: string }[]} */
-const failures = JSON.parse(stdout)
+  /** @type {{ file: string, error: string }[]} */
+  const failures = JSON.parse(stdout)
 
-if (failures.length === 0) {
-  console.log(`check-syntax: ok (${files.length} files)`)
-} else {
-  console.error(`check-syntax: ${failures.length} file(s) do not parse:`)
-  for (const failure of failures) console.error(`\n${failure.file}\n${failure.error}`)
-  process.exitCode = 1
+  if (failures.length === 0) {
+    console.log(`check-syntax: ok (${files.length} files)`)
+  } else {
+    console.error(`check-syntax: ${failures.length} file(s) do not parse:`)
+    for (const failure of failures) console.error(`\n${failure.file}\n${failure.error}`)
+    process.exitCode = 1
+  }
 }
+
+// Importable for the tests that pin which directories are skipped; only a
+// direct run checks the repository.
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()
+
+if (invokedDirectly) await main()
