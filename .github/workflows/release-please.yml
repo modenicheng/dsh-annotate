@@ -24,10 +24,9 @@ on:
 
 permissions:
   # Least privilege at the workflow level: the release-please job raises its
-  # own grants below, and the build path's id-token grant (npm OIDC) is
-  # declared on the calling job, which is what GitHub checks for a reusable
-  # workflow. The workflow-level id-token: write that used to sit here made
-  # the release-please job's token mintable too, for nothing.
+  # own grants below, and the build job repeats only the grant the called
+  # draft job needs (contents: write). A workflow-level id-token: write used
+  # to sit here and made the release-please job's token mintable, for nothing.
   contents: read
 
 # One release-please run at a time, and never cancelled. Two pushes to main
@@ -68,6 +67,10 @@ jobs:
       build_draft: true
     permissions:
       # Job-level permissions replace the workflow-level grant entirely, so
-      # everything the called workflow's jobs declare must be repeated here.
+      # the called draft job's own grant must be repeated here. id-token is
+      # deliberately absent: with build_draft the only id-token consumer in
+      # release.yml — the npm lane's `publish --provenance` — never runs,
+      # because `channels` is gated off and every lane needs it without
+      # always(), so the draft's token stays unmintable. A caller's grant is
+      # a ceiling for the called jobs, not a checklist of their declarations.
       contents: write
-      id-token: write
