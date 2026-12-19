@@ -1,6 +1,6 @@
 # Privacy policy — dsh-marker for Microsoft Edge
 
-**dsh-marker** — extension for Microsoft Edge. Last updated: 2026-11-21.
+**dsh-marker** — extension for Microsoft Edge. Last updated: 2026-12-19.
 
 This page is the privacy policy for the Microsoft Edge Add-ons listing of dsh-marker. The extension
 reads, sends, and stores the same data in every browser target; the project-wide policy at
@@ -19,7 +19,8 @@ what the extension reads or where it sends it updates both pages in the same com
   data is read again to keep the numbered badges in place.
 - **One screenshot of the visible tab, when you send a mark**, cropped to it; if the crop fails or
   the mark is under 4 CSS px, the whole viewport is sent instead.
-- **Uncaught page errors** — the last 10, truncated, kept in memory, sent only with a mark.
+- **Uncaught page errors and unhandled promise rejections** — the last 10, each message cut to
+  500 characters, kept in memory, sent only with a mark.
 - **Your browser's user-agent string**, in the connection handshake.
 
 Not read: form values, `on*` attributes, cookies. On `about:`, extension pages, the PDF viewer,
@@ -31,8 +32,11 @@ All traffic goes to the DSH host you point the extension at — `127.0.0.1:3080`
 address you type in the popup:
 
 - `ws(s)://<host>/ext/anno` — the annotation socket: marks, comments, crops, connection frames.
-- `http(s)://<host>/ext/anno/health` — asks whether to use `ws://` or `wss://` — and
-  `http(s)://<host>/ext/anno/sessions`, the Session list behind the "insert into" picker.
+- `http(s)://<host>/ext/anno/health` — asks whether to use `ws://` or `wss://`;
+  `/ext/anno/sessions`, the Session list behind the "insert into" picker; and, only while that
+  picker creates a Session or a workspace, `/ext/anno/session-create` (the chosen mode, title, and
+  workspace path) and `/ext/anno/dirs` (one directory level of the host machine, requested by
+  path). The token travels in a header on each of these, never in the URL.
 - With automatic discovery on and a port other than 3080, one `GET` to each of
   `http://127.0.0.1:30810–30812/ext/anno/locate`, answering with the host's origin and instance id —
   never a token, never page data.
@@ -86,7 +90,7 @@ counterpart, and the date above in the same change.
 
 读取：页面地址与标题；仅在制作标记时读取选中文字（最多 4,000 字符及前后各 32 字符）、CSS/XPath
 选择器、元素文本与属性（跳过 `value`、内联 `on*`、`style`、`srcset`）、少量计算样式，或区域重叠的
-2–3 个元素；发送时截取一次可见标签页；最近 10 条页面报错随标记发送；握手时发送 User-Agent。不读
+2–3 个元素；发送时截取一次可见标签页；最近 10 条页面报错（未捕获的错误与未处理的 Promise 拒绝）随标记发送；握手时发送 User-Agent。不读
 表单值、Cookie、浏览历史。
 
 发送：只发给你指定的本机 DSH 宿主（默认 `127.0.0.1:3080`），不发开发者、不发第三方；无遥测、
