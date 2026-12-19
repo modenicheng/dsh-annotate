@@ -38,16 +38,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # The exact pnpm the other workflows pin through `packageManager` in the
-      # root package.json — spelled out rather than `10`, because the action
-      # refuses a `version` that differs textually from that field, and this
-      # workflow must also run on a branch that does not carry it yet. No
-      # `corepack enable`: Node 25+ ships none, and the shim would only
-      # replace this pnpm with npm's `latest`.
+      # pnpm comes from `packageManager` in the root package.json, as in every
+      # other workflow: no `version:` input (the action refuses one that
+      # differs textually from that field) and no `corepack enable` (Node 25+
+      # ships none; ci.yml documents both).
       - name: Install pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
-          version: 10.34.10
           run_install: false
 
       - name: Set up Node.js ${{ matrix.node }}
