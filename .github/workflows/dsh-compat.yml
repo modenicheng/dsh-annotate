@@ -1,0 +1,113 @@
+name: DSH compatibility
+
+# Boots a real `dsh web` from a published DSH release and runs the extension-
+# facing smoke scripts against it. This is the only automated check of the
+# host's own webserver admission: DSH 0.3 runs `webserver/authorize` in front
+# of every route, and its source policy refuses the extension Origin (#64);
+# a unit test cannot boot the host, and smoke-ws.mjs's Node client sends no
+# Origin at all — smoke-origin.mjs was written for exactly this run.
+#
+# Manual for now (workflow_dispatch): each leg installs ~650 packages from npm
+# and takes minutes. Promote it to a schedule or a path trigger once it has
+# proven stable (docs/DISTRIBUTION.md §4.11); the versions under test live in
+# the matrix below.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: dsh ${{ matrix.dsh }} on Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # `dsh`: the @deepseek-ai/dsh version to install from npm; `node`: the
+        # major that release requires. Add a row when DSH ships a release users
+        # run; drop one when the README and engines.dsh stop claiming it.
+        include:
+          - dsh: 0.2.2-rc.5
+            node: '24'
+          - dsh: 0.3.0-rc.4
+            node: '26'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # The exact pnpm the other workflows pin through `packageManager` in the
+      # root package.json — spelled out rather than `10`, because the action
+      # refuses a `version` that differs textually from that field, and this
+      # workflow must also run on a branch that does not carry it yet. No
+      # `corepack enable`: Node 25+ ships none, and the shim would only
+      # replace this pnpm with npm's `latest`.
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.10
+          run_install: false
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # The plugin is linked into the profile from this checkout below, and
+      # its one dependency, `ws`, resolves from the workspace's node_modules —
+      # so the workspace is installed before the plugin is added.
+      - name: Install the workspace's dependency
+        run: pnpm install --frozen-lockfile
+
+      - name: Install DSH ${{ matrix.dsh }}
+        run: npm install --prefix "$RUNNER_TEMP/dsh" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@${{ matrix.dsh }}
+
+      # An isolated home, so nothing of a real profile is read or written, and
+      # DSH_NODE_EXECUTABLE naming this job's Node (the host re-execs itself).
+      # DSH_WEB_URL, DSH_SESSION_ID and DSH_SHELL — set inside a DSH session,
+      # and never on a runner — must not reach the child either.
+      - name: Point DSH at an isolated home
+        run: |
+          {
+            echo "DSH_HOME=$RUNNER_TEMP/dsh-home"
+            echo "DSH_INSTALL_DIR=$RUNNER_TEMP/dsh/node_modules/@deepseek-ai/dsh"
+            echo "DSH_PROFILE_DIR=$RUNNER_TEMP/dsh-home/profiles/web"
+            echo "DSH_NODE_EXECUTABLE=$(command -v node)"
+          } >> "$GITHUB_ENV"
+
+      - name: Add the plugin to the web profile
+        run: node "$DSH_INSTALL_DIR/lib/bin.js" plugin --profile web add "$GITHUB_WORKSPACE/packages/plugin"
+
+      - name: Boot dsh web
+        run: |
+          node "$DSH_INSTALL_DIR/lib/bin.js" web --no-open --port 3081 > "$RUNNER_TEMP/dsh.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/dsh.pid"
+
+      - name: Wait for the bridge
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:3081/ext/anno/health > /dev/null; then
+              echo "bridge up after ${attempt} s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::dsh web did not answer /ext/anno/health within 60 s"
+          exit 1
+
+      - name: Extension Origin against the host fence
+        run: node scripts/smoke-origin.mjs http://127.0.0.1:3081
+
+      - name: Bridge round trip
+        run: node scripts/smoke-ws.mjs ws://127.0.0.1:3081/ext/anno
+
+      - name: Stop dsh web
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/dsh.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/dsh.pid")" 2>/dev/null || true
+          fi
+          echo '--- dsh.log (last 60 lines) ---'
+          tail -n 60 "$RUNNER_TEMP/dsh.log" 2>/dev/null || true
