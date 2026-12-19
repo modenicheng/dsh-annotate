@@ -52,6 +52,8 @@
    * round costs at most this long, and a refused loopback port answers at once.
    */
   const LOCATE_TIMEOUT_MS = 700
+  /** How much of a non-JSON refusal body is quoted in a failure line. */
+  const REFUSAL_EXCERPT_CHARS = 80
 
   /** Background-private cache of the discovered endpoint (like the client id). */
   function discoveryKey() {
@@ -207,8 +209,8 @@
    * Read one JSON body for a discovery probe, with a hard deadline.
    *
    * `collectHosts` takes this as an injected `request`, which keeps the round a
-   * pure function of the answers it gets. The status is attached to the error so
-   * a refused port and an alien 404 read differently in `discoveryFailures`.
+   * pure function of the answers it gets. The status leads the error so a
+   * refused port and an alien 404 read differently in `discoveryFailures`.
    * @param {string} url
    * @returns {Promise<any>}
    */
@@ -218,16 +220,41 @@
     const timer = setTimeout(() => controller.abort(), LOCATE_TIMEOUT_MS)
     try {
       const response = await fetch(url, { signal: controller.signal, cache: 'no-store', credentials: 'omit' })
-      const body = await response.json()
-      if (response.ok !== true) {
-        throw new Error(
-          body?.error === undefined ? `HTTP ${response.status}` : `HTTP ${response.status} (${body.error})`,
-        )
-      }
-      return body
+      // The status is checked before the body is parsed: a locator port is
+      // often taken by another local server, whose 404 is an HTML page, and
+      // parsing that first replaced the one useful fact with a SyntaxError.
+      if (response.ok !== true) throw new Error(await describeRefusal(response))
+      return await response.json()
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /**
+   * `HTTP <status>`, plus what the body can add: a JSON body keeps the
+   * host's own `error` field (the locator refusing while it starts), any
+   * other body is quoted for its first {@link REFUSAL_EXCERPT_CHARS}
+   * characters (enough to tell an HTML page from a bare error), and a body
+   * that cannot be read leaves the status alone.
+   * @param {Response} response
+   * @returns {Promise<string>}
+   */
+  async function describeRefusal(response) {
+    let excerpt = ''
+    try {
+      const text = await response.text()
+      let body
+      try {
+        body = JSON.parse(text)
+      } catch {
+        // Not JSON: the excerpt below is what the page said.
+      }
+      if (body?.error !== undefined) excerpt = String(body.error)
+      else excerpt = text.trim().slice(0, REFUSAL_EXCERPT_CHARS)
+    } catch (error) {
+      ns.log.debug(`could not read the body of a ${response.status} answer: ${ns.describeError(error)}`)
+    }
+    return excerpt === '' ? `HTTP ${response.status}` : `HTTP ${response.status} (${excerpt})`
   }
 
   /**

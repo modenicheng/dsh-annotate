@@ -241,3 +241,106 @@ test('a page that cannot answer the hide still gets its capture', async () => {
   // best-effort restore failed the same way without disturbing the result.
   assert.deepEqual(frames, ['capture'])
 })
+
+/** @param {string} url what `tabs.get` reports for tab 1 */
+async function loadCaptureShowing(url) {
+  const harness = await loadCapture()
+  harness.sandbox.browser.tabs.get = async (tabId) => ({ id: tabId, windowId: 1, active: true, url })
+  return harness
+}
+
+const REQUEST = {
+  tabId: 1,
+  windowId: 1,
+  cropRect: { x: 10, y: 20, w: 200, h: 100 },
+  viewport: { width: 1000, height: 800 },
+}
+
+test('a tab that moved on to another document is not cropped, and that is final', async () => {
+  // The outbox retries a deferred crop seconds after the click; by then the
+  // tab may have navigated (a redirect after the user switched away, an SPA
+  // route change). The frozen rectangle belongs to the old document and the
+  // host keeps only the first image a create carries, so a shot of the new
+  // page at the old coordinates would be the annotation's final - wrong -
+  // picture. No retry brings the old document back, so the outbox must ship
+  // the comment at once instead of waiting out the retry ladder.
+  const { ns, frames } = await loadCaptureShowing('https://example.com/other/page')
+
+  const result = await ns.capture.captureRequest({ ...REQUEST, url: 'https://example.com/article' })
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'document-changed')
+  assert.equal(result.retryable, false)
+  assert.match(result.error, /https:\/\/example\.com\/other\/page/)
+  assert.deepEqual(
+    frames,
+    [],
+    'no hide, no capture, no restore: the page is not disturbed for a crop that cannot be taken',
+  )
+})
+
+test('query and hash changes are still the same document for a late crop', async () => {
+  // Everywhere else a document is compared, query and hash do not count; a
+  // late crop must not be stricter than the records it belongs to.
+  const { ns } = await loadCaptureShowing('https://example.com/article?utm=1#section')
+  const result = await ns.capture.captureRequest({ ...REQUEST, url: 'https://example.com/article' })
+  assert.equal(result.ok, true)
+  assert.equal(result.meta.cropped, true)
+})
+
+test('a request without a URL (queued by an older build) is captured as before', async () => {
+  const { ns } = await loadCaptureShowing('https://example.com/other/page')
+  const result = await ns.capture.captureRequest(REQUEST)
+  assert.equal(result.ok, true)
+  assert.equal(result.meta.cropped, true)
+})
+
+/** @param {string} message what `captureVisibleTab` rejects with */
+async function loadCaptureRefusing(message) {
+  const harness = await loadCapture()
+  harness.sandbox.browser.tabs.captureVisibleTab = async () => {
+    harness.frames.push('capture')
+    throw new Error(message)
+  }
+  return harness
+}
+
+test('a capture refused for lack of permission is final, not retried', async () => {
+  // The activeTab grant comes from a user gesture on the tab, which a timer
+  // cannot supply. Walking the retry ladder anyway cost 21.5 s before the
+  // comment went out without an image, and every attempt hid and restored
+  // the page's layer, so the overlay flashed four times for nothing. The
+  // strings are the engines' own (Chromium's manifest_constants.h as read by
+  // permissions_data.cc `CanCaptureVisiblePage`, Gecko's ext-tabs.js); the
+  // "has not been in invoked" typo is Chromium's.
+  for (const message of [
+    "Either the '<all_urls>' or 'activeTab' permission is required.",
+    "The 'activeTab' permission is not in effect because this extension has not been in invoked.",
+    'Cannot access contents of the page. Extension manifest must request permission to access the respective host.',
+    'Cannot access contents of url "https://example.com/". Extension manifest must request permission to access this host.',
+    'Missing activeTab permission',
+    'Missing host permission for the tab',
+  ]) {
+    const { ns, frames } = await loadCaptureRefusing(message)
+    const result = await ns.capture.captureRequest(REQUEST)
+
+    assert.equal(result.ok, false, message)
+    assert.equal(result.code, 'capture-failed', message)
+    assert.equal(result.retryable, false, message)
+    // The error crosses the vm realm boundary (`instanceof Error` is false
+    // there), so `describeError` stringifies it; the message is what counts.
+    assert.ok(String(result.error).includes(message))
+    assert.deepEqual(
+      frames,
+      [ns.msg.TO_CONTENT.captureHide, 'capture', ns.msg.TO_CONTENT.captureRestore],
+      'the layer still comes back',
+    )
+  }
+})
+
+test('a capture failure that may pass on its own stays retryable', async () => {
+  const { ns } = await loadCaptureRefusing('An unexpected error occurred')
+  const result = await ns.capture.captureRequest(REQUEST)
+  assert.equal(result.ok, false)
+  assert.equal(result.retryable, true)
+})
