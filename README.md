@@ -100,19 +100,22 @@ the same). Keep the plugin and the extension roughly in step — see
 
 ### Step 2 — Install the browser extension
 
-Download the package for your browser from the current release (built and
-checksummed by CI; nothing is built locally):
+Download the package for your browser from the
+[latest release](https://github.com/modenicheng/dsh-annotate/releases/latest)
+(built and checksummed by CI; nothing is built locally). The zip names carry
+the release version, so they are listed here by pattern — on the release page,
+take the assets whose version matches the tag:
 
-| For | Package (v1.0.0) |
+| For | Package |
 |---|---|
-| Firefox / Zen | [dsh-marker-firefox-1.0.0.zip](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-firefox-1.0.0.zip) |
-| Chromium browsers | [dsh-marker-chromium-1.0.0.zip](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-chromium-1.0.0.zip) |
-| Both, checksums | [checksums.txt](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/checksums.txt) |
+| Firefox / Zen | `dsh-marker-firefox-<version>.zip` (unsigned; see below), and `dsh-marker-firefox-<version>.xpi` (the copy Mozilla signed, attached since v1.1.0) |
+| Chromium browsers | `dsh-marker-chromium-<version>.zip` |
+| Both, checksums | [checksums.txt](https://github.com/modenicheng/dsh-annotate/releases/latest/download/checksums.txt) — the one asset whose name has no version, so this link always resolves to the latest release |
 
 Verify before installing: `sha256sum -c checksums.txt --ignore-missing`
 (macOS: `shasum -a 256 -c checksums.txt`; Windows:
-`certutil -hashfile <file> SHA256`). Newer releases use the same file names
-with the version replaced — see [Releases](https://github.com/modenicheng/dsh-annotate/releases).
+`certutil -hashfile <file> SHA256`). Earlier releases stay listed on the
+[Releases](https://github.com/modenicheng/dsh-annotate/releases) page.
 **Firefox, Zen, and Edge users** can install from their store instead —
 [Mozilla Add-ons](https://addons.mozilla.org/firefox/addon/dsh-marker/)
 for Firefox and Zen, the
@@ -138,8 +141,13 @@ is unsigned — so it loads as a **temporary add-on**:
 2. **Load Temporary Add-on…** → pick the unzipped folder's `manifest.json`.
 
 A temporary add-on disappears when the browser exits; after a restart, load
-it again the same way. One other permanent route exists:
+it again the same way. Two other permanent routes exist:
 
+- The signed copy on the release: since v1.1.0 the AMO lane also attaches
+  `dsh-marker-firefox-<version>.xpi` — built from the same CI-built Firefox
+  target, then signed by Mozilla (attached whenever AMO returns the signed
+  file). `about:addons` → gear menu → **Install Add-on From File…** installs
+  it permanently on release Firefox, with no `about:config` change.
 - Firefox Developer Edition, Nightly, or ESR: set
   `xpinstall.signatures.required` to `false` in `about:config`, rename the
   zip to end in `.xpi`, then `about:addons` → gear menu → **Install Add-on
