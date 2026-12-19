@@ -33,7 +33,7 @@ dsh-marker 让你指着网页的一部分，把它连同裁剪截图和页面信
 | 需要 | 为什么 |
 |---|---|
 | DSH 0.2 及以上，并且运行 Web profile（`dsh web`）或 Desktop 应用（Web profile 已在 0.2.2-rc.5 与 0.3.0-rc.4 上验证，含带扩展 Origin 的请求） | 插件挂在 DSH 宿主的网页服务器上，扩展连的就是它。 |
-| Node.js 22 及以上（DSH 0.3.0 自身要求 Node.js 24.22.3+ 或 26.13.1+） | DSH 跑在 Node 上。本产品不在你机器上编译任何东西。 |
+| Node.js——以你所装 DSH 版本自身的 `engines.node` 为准：DSH 0.2.2 要 24.9 及以上；DSH 0.3.0 要 24.x 线上 24.22.3 及以上，或 26.13.1 及以上 | DSH 跑在 Node 上，本产品自身不另设要求——各包里的 `engines.node >= 22` 只说明插件代码自身的需要，也是 CI 测试的基线（Node 22、24 与 26）。本产品不在你机器上编译任何东西。 |
 | Firefox 128+、Zen，或 Chromium 内核浏览器（Chrome、Edge 88+、Brave、Vivaldi、Opera、Arc） | 装浏览器这一半。Firefox 是完整测试过的组合；Zen、Chromium 版和 DSH Desktop 可用，但端到端测试较少。 |
 | 两个部分装在同一台机器 | 扩展只连 `127.0.0.1`，够不着另一台电脑上的 DSH。 |
 
@@ -90,18 +90,19 @@ profile。两件事说明装好了：
 
 ### 第 2 步 —— 安装浏览器扩展
 
-从当前 Release 下载对应浏览器的包（由 CI 构建并附校验和，本地不用构建
-任何东西）：
+从[最新 Release](https://github.com/modenicheng/dsh-annotate/releases/latest)
+下载对应浏览器的包（由 CI 构建并附校验和，本地不用构建任何东西）。zip 的文件名
+带版本号，这里只列命名规则——在 Release 页面上取版本号与 tag 一致的资产：
 
-| 用途 | 安装包（v1.0.0） |
+| 用途 | 安装包 |
 |---|---|
-| Firefox / Zen | [dsh-marker-firefox-1.0.0.zip](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-firefox-1.0.0.zip) |
-| Chromium 内核浏览器 | [dsh-marker-chromium-1.0.0.zip](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-chromium-1.0.0.zip) |
-| 校验和（两个包都验） | [checksums.txt](https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/checksums.txt) |
+| Firefox / Zen | `dsh-marker-firefox-<version>.zip`（未签名，见下文）；`dsh-marker-firefox-<version>.xpi`（Mozilla 签名后的同一份包，v1.1.0 起附在 Release 里） |
+| Chromium 内核浏览器 | `dsh-marker-chromium-<version>.zip` |
+| 校验和（两个包都验） | [checksums.txt](https://github.com/modenicheng/dsh-annotate/releases/latest/download/checksums.txt)——唯一文件名不含版本号的资产，这个链接始终指向最新 Release |
 
 安装前先校验：`sha256sum -c checksums.txt --ignore-missing`
 （macOS：`shasum -a 256 -c checksums.txt`；Windows：
-`certutil -hashfile <文件> SHA256`）。新版本的文件名只换版本号，见
+`certutil -hashfile <文件> SHA256`）。历史版本见
 [Releases](https://github.com/modenicheng/dsh-annotate/releases) 页。
 **Firefox、Zen 和 Edge 用户**可以改从商店安装——Firefox 和 Zen 用
 [Mozilla Add-ons](https://addons.mozilla.org/firefox/addon/dsh-marker/)，
@@ -127,9 +128,14 @@ Chrome Web Store 条目过审后同理。
 2. 点 **Load Temporary Add-on…**（临时加载），选中解压后目录里的
    `manifest.json`。
 
-临时扩展在浏览器退出后消失，重启后按同样方法再加载一次。另有一条永久
+临时扩展在浏览器退出后消失，重启后按同样方法再加载一次。另有两条永久
 安装的路：
 
+- Release 里的签名副本：v1.1.0 起，AMO 车道会把
+  `dsh-marker-firefox-<version>.xpi`——用同一份 CI 构建的 Firefox 目标打包、
+  再经 Mozilla 签名——附到 Release 里（AMO 返回签名文件时才附）。在正式版
+  Firefox 上 `about:addons` → 齿轮菜单 → **Install Add-on From File…** 即可
+  永久安装，不用改 `about:config`。
 - Firefox Developer Edition、Nightly 或 ESR：在 `about:config` 里把
   `xpinstall.signatures.required` 设为 `false`，把 zip 改名成 `.xpi`
   结尾，再 `about:addons` → 齿轮菜单 → **Install Add-on From File…**。
@@ -393,7 +399,7 @@ Windows 下在 PowerShell 里使用同样命令，路径写 Windows 形式，例
 ```sh
 pnpm run sync-protocol                              # 把协议复制进两个使用方
 node --test "packages/*/test/*.test.js"             # PowerShell 和 cmd 下均可
-pnpm run check                                      # Biome + sync + 语法 + 测试
+pnpm run check                                      # Biome + sync + 语法 + 图标 + 测试
 node scripts/smoke-ws.mjs ws://127.0.0.1:3080/ext/anno   # 验证已启动的桥，无需浏览器
 node scripts/smoke-discovery.mjs                    # 验证 --port 0 宿主的记录 + 定位器
 ```

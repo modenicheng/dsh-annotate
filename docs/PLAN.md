@@ -2,7 +2,9 @@
 
 Phases are intentionally small and each one ends in something observable. A
 phase is only "done" when its acceptance criteria hold on the stated
-environment. Current status is in [README.md](../README.md#status-and-roadmap).
+environment; the milestones that have moved carry their own **Status** line
+below, and the user-facing requirements live in the
+[README](../README.md#what-you-need-first).
 
 ## M0 — Protocol and repository base
 
@@ -20,19 +22,21 @@ repository safe to publish.
   `.editorconfig`.
 - Biome config and pinned formatter/linter; local hooks for Conventional
   Commits and pre-commit checks.
-- CI: Node 22 and 24 on `ubuntu-latest`, sync check, syntax check, tests,
+- CI: Node 22, 24, and 26 on `ubuntu-latest`, sync check, syntax check, tests,
   Biome check, and a manifest validation job.
 
 **Acceptance criteria**
 
 - `node scripts/check-sync.mjs` passes and fails on a deliberately drifted
   copy.
-- `node --test "packages/*/test/*.test.js"` passes on Node 22 and Node 24 on
+- `node --test "packages/*/test/*.test.js"` passes on Node 22, 24, and 26 on
   Windows and Linux.
 - A commit with an invalid subject is rejected by the `commit-msg` hook; a
   valid one passes.
-- CI is green on a trivial commit. The `manifest` job stays red until M2 adds
-  `packages/extension/manifest.json`; that is expected, not a skipped check.
+- CI is green on a trivial commit, `manifest` job included:
+  `packages/extension/manifest.json` arrived with M2, and that job now
+  validates it and checks the generated icons (`scripts/check-manifest.mjs`,
+  `scripts/build-icons.mjs --check`) instead of staying red.
 
 ## M1 — Host plugin and storage loop
 
@@ -461,18 +465,25 @@ revision note.
 
 ## M5 — Signing and distribution
 
+**Status:** partly landed. The release pipeline ([DISTRIBUTION.md](DISTRIBUTION.md)
+§4.3) ships every tag, the AMO listing is public, and the Edge Add-ons listing
+is live; the Chrome Web Store listing is still in review (README, Step 2).
+
 **Goal:** a normal user can install both halves and upgrade them safely.
 
 **Deliverables**
 
 - Signed Firefox extension (`.xpi`) via Mozilla Add-ons and a Chrome Web Store
-  listing; unsigned `web-ext`/zip artifacts rebuilt from the tag with checksums.
+  listing; unsigned zip artifacts built from the tag in CI with checksums.
 - Release workflow: tag, test, package, draft release, changelog, and publishing
   to npm, AMO, and CWS; prereleases stay off the stores (D16).
 - Install and upgrade documentation, compatibility matrix (Firefox/Zen,
-  Chromium, and DSH versions), and a privacy note (no data leaves the machine).
+  Chromium, and DSH versions — today the README's requirement table, verified
+  by hand on 0.2.2-rc.5 and 0.3.0-rc.4; no CI workflow pins DSH versions yet),
+  and a privacy note (no data leaves the machine).
 - Protocol migration: version bump policy, compatibility window, and data
-  migration for `queue.jsonl` if the record shape changes.
+  migration for `queue.jsonl` if the record shape changes. The policy is
+  written (§7 of DISTRIBUTION.md, D15); no migration has been written.
 
 **Acceptance criteria**
 
@@ -480,9 +491,12 @@ revision note.
   developer mode.
 - A fresh machine can follow the README from clone to first annotation in
   under ten minutes.
-- Unsigned release artifacts are reproducible from a tag with published
-  checksums, and CI verifies the tag's tests before publishing; the signed XPI
-  is identified by its AMO version and signing hash.
+- Unsigned release artifacts are built once from the tag in CI, published
+  with checksums that every publish lane verifies, and CI verifies the tag's
+  tests before attaching; byte-identical rebuilds are not promised (`zip -X`
+  strips extra fields but keeps each entry's mtime, so two builds of one tag
+  differ — the release's `checksums.txt` is the reference, see §4.9); the
+  signed XPI is identified by its AMO version and signing hash.
 - Install and upgrade paths need no registry access beyond the published
   package sources, and the plugin remains installable offline from a checkout.
 

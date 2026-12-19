@@ -44,25 +44,29 @@ their click).
 
 ## Downloads (release assets, CI-built)
 
-Latest release and assets via the GitHub API:
+Latest release and its assets via the GitHub API (no auth needed for public
+releases), or the always-current release page:
 
 ```
 GET https://api.github.com/repos/modenicheng/dsh-annotate/releases/latest
 ```
 
-Pick from `assets[]` by name pattern (no auth needed for public releases):
+<https://github.com/modenicheng/dsh-annotate/releases/latest>
+
+Read `tag_name` from the answer and pick from `assets[]` by name pattern — the
+zip names carry the release version, so do not pin a version here:
 
 | Asset | For |
 |---|---|
-| `dsh-marker-firefox-<version>.zip` | Firefox / Zen |
+| `dsh-marker-firefox-<version>.zip` | Firefox / Zen (unsigned; loads as a temporary add-on) |
+| `dsh-marker-firefox-<version>.xpi` | Firefox / Zen — the copy Mozilla signed; the AMO lane attaches it when AMO returns the signed file (every release since v1.1.0 has one); installs permanently through **Install Add-on From File…** |
 | `dsh-marker-chromium-<version>.zip` | Chromium browsers |
-| `checksums.txt` | SHA-256 of both |
+| `checksums.txt` | SHA-256 of every other asset |
 
-Direct links for the current release (v1.0.0):
-
-- <https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-firefox-1.0.0.zip>
-- <https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/dsh-marker-chromium-1.0.0.zip>
-- <https://github.com/modenicheng/dsh-annotate/releases/download/v1.0.0/checksums.txt>
+Direct links: only `checksums.txt` has a version-free name, so
+<https://github.com/modenicheng/dsh-annotate/releases/latest/download/checksums.txt>
+always resolves to the latest release. Build every other link from `tag_name`
+as `https://github.com/modenicheng/dsh-annotate/releases/download/<tag>/<asset>`.
 
 Verify the hash before telling the user to install
 (`sha256sum -c checksums.txt --ignore-missing`; Windows:
@@ -144,7 +148,10 @@ up front):
 
 Firefox Developer Edition / Nightly / ESR users can install permanently
 (`xpinstall.signatures.required` = `false` in `about:config`, rename the zip
-to `.xpi`, then `about:addons` → gear → **Install Add-on From File…**).
+to `.xpi`, then `about:addons` → gear → **Install Add-on From File…**). When
+the release carries the signed `dsh-marker-firefox-<version>.xpi`, the same
+menu installs that permanently on release Firefox too, with no `about:config`
+change.
 
 **Chromium, Edge** — simplest path: the
 [Edge Add-ons listing](https://microsoftedge.microsoft.com/addons/detail/bibpceooggdfoelohhjegicfpilafnec)

@@ -25,17 +25,27 @@ needs the npm registry reachable once. If the plugin row is inactive, enable
 
 Requirements: DSH 0.2 or newer (declared as `engines.dsh`, checked before
 install; Web profile verified against 0.2.2-rc.5 and 0.3.0-rc.4, including
-requests that carry the extension's Origin) and Node.js
-22+. DSH 0.3.0 itself requires Node.js 24.22.3+ or 26.13.1+. The bridge binds to
-loopback only; there is no extra daemon and no extra port beyond the DSH
-webserver it attaches to.
+requests that carry the extension's Origin) and the Node.js that DSH release
+requires — its own `engines.node`: `>=24.9.0` for 0.2.2, `^24.22.3 || >=26.13.1`
+for 0.3.0. This package's `engines.node >= 22` states what its own code needs
+and what CI tests (Node 22, 24, and 26); it never lowers the DSH requirement. The
+bridge binds to loopback only; there is no extra daemon and no extra port
+beyond the DSH webserver it attaches to.
 
 ## The browser half
 
-The extension has no build step and is loaded from `packages/extension` in the
-repository, then paired with the host through the bridge token in
-`$DSH_HOME/ext-bridge-token`. Signed distribution is tracked as a milestone; see
-the repository for the current state.
+The extension has no build step; for development it is loaded from
+`packages/extension` in the repository, then paired with the host through the
+bridge token in `$DSH_HOME/ext-bridge-token`. For everyday use it is signed and
+distributed through the stores — the
+[Mozilla Add-ons listing](https://addons.mozilla.org/firefox/addon/dsh-marker/)
+for Firefox and Zen and the
+[Edge Add-ons listing](https://microsoftedge.microsoft.com/addons/detail/bibpceooggdfoelohhjegicfpilafnec)
+for Edge are live, the Chrome Web Store listing is still in review — or as the
+CI-built zip from the
+[latest release](https://github.com/modenicheng/dsh-annotate/releases/latest).
+The step-by-step install is
+[docs/AGENT-INSTALL.md](https://github.com/modenicheng/dsh-annotate/blob/main/docs/AGENT-INSTALL.md).
 
 ## Links
 
