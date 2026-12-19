@@ -93,7 +93,9 @@ async function mount(options = {}) {
     get: (service) => (service === 'attachments' ? options.attachments : undefined),
     effect,
     inject: (services, callback) => {
-      if (services.length === 1 && services[0] === 'webServer') callback({ webServer, effect })
+      // The webServer context carries `on` too: the extension-route admission
+      // registers its `webserver/authorize` listener there (see extgate.js).
+      if (services.length === 1 && services[0] === 'webServer') callback({ webServer, effect, on: () => () => {} })
       return () => {}
     },
     on: () => () => {},
