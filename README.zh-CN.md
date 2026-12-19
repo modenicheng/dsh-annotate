@@ -33,7 +33,7 @@ dsh-marker 让你指着网页的一部分，把它连同裁剪截图和页面信
 | 需要 | 为什么 |
 |---|---|
 | DSH 0.2 及以上，并且运行 Web profile（`dsh web`）或 Desktop 应用（Web profile 已在 0.2.2-rc.5 与 0.3.0-rc.4 上验证，含带扩展 Origin 的请求） | 插件挂在 DSH 宿主的网页服务器上，扩展连的就是它。 |
-| Node.js 22 及以上（DSH 0.3.0 自身要求 Node.js 24.22.3+ 或 26.13.1+） | DSH 跑在 Node 上。本产品不在你机器上编译任何东西。 |
+| Node.js——以你所装 DSH 版本自身的 `engines.node` 为准：DSH 0.2.2 要 24.9 及以上；DSH 0.3.0 要 24.x 线上 24.22.3 及以上，或 26.13.1 及以上 | DSH 跑在 Node 上，本产品自身不另设要求——各包里的 `engines.node >= 22` 只说明插件代码自身的需要，也是 CI 测试的基线（Node 22 与 24）。本产品不在你机器上编译任何东西。 |
 | Firefox 128+、Zen，或 Chromium 内核浏览器（Chrome、Edge 88+、Brave、Vivaldi、Opera、Arc） | 装浏览器这一半。Firefox 是完整测试过的组合；Zen、Chromium 版和 DSH Desktop 可用，但端到端测试较少。 |
 | 两个部分装在同一台机器 | 扩展只连 `127.0.0.1`，够不着另一台电脑上的 DSH。 |
 
