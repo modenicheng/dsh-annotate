@@ -1,7 +1,15 @@
 name: CI
 
 on:
+  # Pushes only on the two integration branches. An unfiltered `push` ran
+  # every PR update twice — once as `push` on the branch head, once as
+  # `pull_request` on the merge commit — and the PR run is the one the
+  # merge gate reads. `dev` stays because a human-merged sync-dev
+  # reconciliation PR lands as a push (the fast-forward path pushes with
+  # GITHUB_TOKEN and triggers nothing); `main` is what release-please tags.
+  # `pull_request` stays unfiltered: every PR, to any base, keeps its run.
   push:
+    branches: [main, dev]
   pull_request:
 
 permissions:
