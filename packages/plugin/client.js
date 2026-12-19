@@ -362,16 +362,29 @@ window.__ModuleLoader__.load({
      * answered from memory, because the record never changes underneath a
      * transcript.
      *
-     * @type {Map<string, { status: 'loading' | 'ready' | 'failed', item?: any, error?: string }>}
+     * @type {Map<string, { status: 'loading' | 'ready' | 'failed', item?: any, error?: string, at?: number }>}
      */
     const ITEMS = new Map()
     /** In-flight reads, so a hover and a prefetch share one request. @type {Map<string, Promise<any>>} */
     const READING = new Map()
 
+    /**
+     * How long a failed read stays cached.
+     *
+     * A ready record is a fact and is kept for the page's life. A failure is
+     * not: the Host may simply have been restarting. It is kept only long
+     * enough that a hover does not retry on every frame, and the next hover
+     * after this long asks again.
+     */
+    const FAILED_READ_TTL_MS = 30_000
+
     /** @param {string} id */
     function readAnnotation(id) {
       const known = ITEMS.get(id)
-      if (known !== undefined && known.status !== 'loading') return Promise.resolve(known)
+      if (known !== undefined && known.status !== 'loading') {
+        if (known.status === 'failed' && Date.now() - (known.at ?? 0) >= FAILED_READ_TTL_MS) ITEMS.delete(id)
+        else return Promise.resolve(known)
+      }
       const pending = READING.get(id)
       if (pending !== undefined) return pending
       const request = fetch(`${window.location.origin}${ITEM_PATH}?id=${encodeURIComponent(id)}`, {
@@ -387,7 +400,7 @@ window.__ModuleLoader__.load({
           return entry
         })
         .catch((error) => {
-          const entry = { status: 'failed', error: String(error).slice(0, 80) }
+          const entry = { status: 'failed', error: String(error).slice(0, 80), at: Date.now() }
           ITEMS.set(id, entry)
           return entry
         })
@@ -1788,6 +1801,8 @@ window.__ModuleLoader__.load({
       createQueueDelivery,
       /** Host + path label and full URL of one annotation's page; exported for its unit test. */
       pageParts,
+      /** The hover card's cached annotation read; exported for its unit test. */
+      readAnnotation,
       /** Host `--dsw-*` theme reader; exported for its unit test. */
       readHostThemeTokens,
       /** DSH Desktop renderer detector; exported for its unit test. */
