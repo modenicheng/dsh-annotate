@@ -436,7 +436,9 @@ test('a registered directory confirms as that workspace, the way DSH does', asyn
   fields.children[F.FS_LIST].children[0].fire('click')
   await ticks()
 
-  // Standing on the registered directory itself.
+  // Standing on the registered directory itself: the result line shows that
+  // path and nothing was typed into the name field.
+  assert.equal(result().textContent, 'D:\\coding\\app')
   assert.equal(badge().hasAttribute('f-hidden'), false)
   assert.equal(badge().textContent, 'workspaceRegistered')
   assert.equal(fields.children[F.USE].textContent, 'workspaceUseAt')
@@ -447,6 +449,7 @@ test('a registered directory confirms as that workspace, the way DSH does', asyn
   // different outcome, visible before the click.
   fields.children[F.NAME].value = 'sub'
   fields.children[F.NAME].fire('input')
+  assert.equal(result().textContent, 'D:\\coding\\app\\sub')
   assert.equal(badge().hasAttribute('f-hidden'), true)
   assert.equal(fields.children[F.USE].textContent, 'workspaceCreateAt')
   fields.children[F.USE].fire('click')

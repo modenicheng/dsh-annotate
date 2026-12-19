@@ -12,6 +12,7 @@
  * by `onPageMessage` in `src/content/main.js`; `window.__DSH_ANNO_HOOK__`
  * guards against double registration.
  */
+// biome-ignore lint/complexity/useArrowFunction: this page-world file is injected as-is, so it stays in the conventional function-IIFE shape of a classic content script; a style-only rewrite of injected bytes buys nothing
 ;(function () {
   if (window.__DSH_ANNO_HOOK__) return
   window.__DSH_ANNO_HOOK__ = 1
