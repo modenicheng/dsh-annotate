@@ -31,7 +31,11 @@ node scripts/check-sync.mjs || {
 }
 
 echo "pre-commit: checking JavaScript syntax"
-node scripts/check-syntax.mjs || {
+# The vm-modules flag lets the script parse in this process: a confined DSH
+# session cannot open the pipes a captured child process needs (EPERM), and
+# the hook must run there. The warning flag keeps the experimental notice
+# out of every commit's output; CI runs the script without either.
+node --experimental-vm-modules --disable-warning=ExperimentalWarning scripts/check-syntax.mjs || {
   echo "pre-commit: fix the syntax errors above before committing." >&2
   exit 1
 }

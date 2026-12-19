@@ -8,13 +8,20 @@
  * One node process parses everything (vm.SourceTextModule is the ESM parser
  * `node --check` uses); spawning a child per file cost ~140 ms of startup each,
  * which made this the slowest check in the hook by an order of magnitude.
+ *
+ * That parser needs `--experimental-vm-modules`, and this process either has
+ * it or not. With it (how the pre-commit hook runs the script) the files are
+ * parsed right here: no child process, so the hook also runs inside a confined
+ * DSH session, which cannot open the pipes a captured child needs (EPERM).
+ * Without it (`pnpm run check`, CI) the same parser runs in one child.
  */
 
 import { execFile } from 'node:child_process'
-import { readdir } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import vm from 'node:vm'
 
 const run = promisify(execFile)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -60,36 +67,60 @@ export async function collect(directory) {
   return files
 }
 
-// Runs inside one node process with --experimental-vm-modules (the only way to
-// construct SourceTextModule). Reads and parses each file, then prints one
-// JSON array of { file, error } for the files that do not parse. `with` and
-// bare `return` are Script-only syntax, so .cjs files go through vm.Script.
-const PARSER = `
-  const { readFileSync } = require('node:fs')
-  const vm = require('node:vm')
+/**
+ * Parse every file; one record per file that does not parse. `with` and bare
+ * `return` are Script-only syntax, so .cjs files go through vm.Script.
+ * @param {string[]} files
+ * @returns {Promise<{ file: string, error: string }[]>}
+ */
+export async function parseFiles(files) {
+  /** @type {{ file: string, error: string }[]} */
   const failures = []
-  for (const file of process.argv.slice(1)) {
+  for (const file of files) {
     try {
-      const code = readFileSync(file, 'utf8')
+      const code = await readFile(file, 'utf8')
       if (file.endsWith('.cjs')) new vm.Script(code, { filename: file })
       else new vm.SourceTextModule(code)
     } catch (error) {
       failures.push({ file, error: String(error && error.message ? error.message : error) })
     }
   }
-  process.stdout.write(JSON.stringify(failures))
-`
+  return failures
+}
+
+/**
+ * The same parser in a child node started with the flag this process lacks.
+ * The child imports this module (a direct run is what checks the repository,
+ * so importing is inert) and prints the failures as JSON.
+ */
+const CHILD = `const { parseFiles } = await import(${JSON.stringify(import.meta.url)})
+process.stdout.write(JSON.stringify(await parseFiles(process.argv.slice(1))))`
+
+/** @param {string[]} files @returns {Promise<{ file: string, error: string }[]>} */
+async function parseInChild(files) {
+  const { stdout } = await run(
+    process.execPath,
+    [
+      '--experimental-vm-modules',
+      '--disable-warning=ExperimentalWarning',
+      '--input-type=module',
+      '-e',
+      CHILD,
+      '--',
+      ...files,
+    ],
+    {
+      cwd: root,
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  )
+  return JSON.parse(stdout)
+}
 
 /** Collect, parse, and report; sets the exit code when something does not parse. */
 async function main() {
   const files = (await collect(root)).sort()
-  const { stdout } = await run(process.execPath, ['--experimental-vm-modules', '-e', PARSER, '--', ...files], {
-    cwd: root,
-    maxBuffer: 16 * 1024 * 1024,
-  })
-
-  /** @type {{ file: string, error: string }[]} */
-  const failures = JSON.parse(stdout)
+  const failures = typeof vm.SourceTextModule === 'function' ? await parseFiles(files) : await parseInChild(files)
 
   if (failures.length === 0) {
     console.log(`check-syntax: ok (${files.length} files)`)
