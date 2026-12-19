@@ -16,13 +16,15 @@
  *   - content scripts must load `src/shared/platform.js` first (see
  *     `transformManifest`).
  *
- * Everything else is copied verbatim — no bundler, no transpiler. The one thing
- * that cannot be copied verbatim is the service worker's `importScripts` list,
- * which is a literal inside a classic script; this script compares it with the
- * manifest and refuses to build when the two disagree (D1: generated, checked in
- * CI, not a build system).
+ * The shipped trees are copied verbatim — no bundler, no transpiler. The one
+ * thing that cannot be copied verbatim is the service worker's `importScripts`
+ * list, which is a literal inside a classic script; this script compares it with
+ * the manifest and refuses to build when the two disagree (D1: generated, checked
+ * in CI, not a build system).
  *
- * Run: node scripts/build-extension.mjs [--target firefox|chromium]
+ * Run: node scripts/build-extension.mjs [--target firefox|chromium] [--verify]
+ * `--verify` builds nothing: it checks that the existing `dist/<target>` trees
+ * hold only files the whitelist packages.
  */
 
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -43,32 +45,71 @@ export const SERVICE_WORKER = 'src/background/sw.js'
 const GECKO_KEY = 'browser_specific_settings'
 
 /**
- * Files a user must not receive even though they sit in the source tree.
- * `web-ext build` would otherwise pack the development manifest, the tests, and
- * a previous build into the artifact.
+ * The top-level entries a store receives. Everything else in the source tree is
+ * development material (`test/`, `package.json`, `amo-metadata.json`) or local
+ * debris (`web-ext-artifacts/`, `*.xpi`, `.tmp-*`), so the copy follows a
+ * whitelist rather than a list of names to skip: a name nobody anticipated
+ * cannot leak into the zip, and a new top-level entry stays out until it is
+ * classified here (`packages/extension/test/build.test.js` pins the set).
  */
-const SKIPPED_NAMES = new Set(['package.json', 'amo-metadata.json', '.DS_Store', 'test', 'dist'])
-const SKIPPED_DIRECTORIES = new Set(['test', 'dist'])
+export const PACKAGE_FILES = new Set(['manifest.json'])
+export const PACKAGE_DIRECTORIES = new Set(['_locales', 'assets', 'icon', 'src'])
 
 /**
- * Is this path part of the packaged extension?
+ * Is this path part of the packaged extension? A whitelisted tree ships whole
+ * (its root counts, so the copy may enter it), minus the OS, editor and scratch
+ * droppings that never ship anywhere.
  * @param {string[]} segments path segments below the extension root
  * @returns {boolean}
  */
-function isPackaged(segments) {
-  const name = segments[segments.length - 1] ?? ''
-  if (SKIPPED_NAMES.has(name) || name.endsWith('.log')) return false
-  return !segments.slice(0, -1).some((segment) => SKIPPED_DIRECTORIES.has(segment))
+export function isPackaged(segments) {
+  const [head, ...rest] = segments
+  if (head === undefined) return false
+  if (!PACKAGE_DIRECTORIES.has(head) && !(rest.length === 0 && PACKAGE_FILES.has(head))) return false
+  return !rest.some((segment) => segment === '.DS_Store' || segment.endsWith('.log') || segment.startsWith('.tmp-'))
 }
 
 /**
- * Copy the source tree into `destination`, skipping what must not ship.
+ * Every file below `directory`, as path segments relative to it.
+ * @param {string} directory
+ * @param {string[]} [prefix]
+ * @returns {Promise<string[][]>}
+ */
+async function listSegments(directory, prefix = []) {
+  /** @type {string[][]} */
+  const files = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const segments = [...prefix, entry.name]
+    if (entry.isDirectory()) files.push(...(await listSegments(join(directory, entry.name), segments)))
+    else if (entry.isFile()) files.push(segments)
+  }
+  return files
+}
+
+/**
+ * The files in a built tree that the whitelist would not have written. The
+ * release pipeline runs this on `dist/<target>` (§4.10: the artifact is
+ * validated, not the source), so a stray file stops the line before zipping.
+ * @param {string} directory a built target directory
+ * @returns {Promise<string[]>} `/`-separated relative paths, sorted
+ */
+export async function strayFiles(directory) {
+  const files = await listSegments(directory)
+  return files
+    .filter((segments) => !isPackaged(segments))
+    .map((segments) => segments.join('/'))
+    .sort()
+}
+
+/**
+ * Copy the packaged part of `from` into `to` (which must be empty: a stale file
+ * from an older build would ship).
  * @param {string} from the directory being copied
  * @param {string} to the directory its contents go into
  * @param {string[]} [prefix] the source-relative path of `from`, for reporting
  * @returns {Promise<string[]>} the relative paths written, `/`-separated
  */
-async function copyTree(from, to, prefix = []) {
+export async function copyPackagedTree(from, to, prefix = []) {
   /** @type {string[]} */
   const written = []
   for (const entry of await readdir(from, { withFileTypes: true })) {
@@ -78,7 +119,7 @@ async function copyTree(from, to, prefix = []) {
     const destination = join(to, entry.name)
     if (entry.isDirectory()) {
       await mkdir(destination, { recursive: true })
-      written.push(...(await copyTree(source, destination, segments)))
+      written.push(...(await copyPackagedTree(source, destination, segments)))
       continue
     }
     if (!entry.isFile()) continue
@@ -244,30 +285,74 @@ export function sourceManifestNotes(source) {
   return notes
 }
 
+const USAGE = 'usage: build-extension.mjs [--target firefox|chromium] [--verify]'
+
 /**
- * Read the optional `--target firefox|chromium` flag.
+ * Read the optional `--target firefox|chromium` and `--verify` flags.
  * @param {string[]} argv
- * @returns {string | undefined}
+ * @returns {{ target: string | undefined, verify: boolean }}
  */
-function parseTarget(argv) {
+function parseArguments(argv) {
   /** @type {string | undefined} */
-  let value
+  let target
+  let verify = false
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
     if (argument === '--target') {
-      value = argv[index + 1]
+      target = argv[index + 1]
       index += 1
       continue
     }
     if (argument.startsWith('--target=')) {
-      value = argument.slice('--target='.length)
+      target = argument.slice('--target='.length)
       continue
     }
-    throw new Error(`unknown argument ${argument} (usage: build-extension.mjs [--target firefox|chromium])`)
+    if (argument === '--verify') {
+      verify = true
+      continue
+    }
+    throw new Error(`unknown argument ${argument} (${USAGE})`)
   }
-  if (value === undefined) return undefined
-  if (!TARGETS.includes(value)) throw new Error(`unknown target ${value}; expected one of ${TARGETS.join(', ')}`)
-  return value
+  if (target !== undefined && !TARGETS.includes(target)) {
+    throw new Error(`unknown target ${target}; expected one of ${TARGETS.join(', ')}`)
+  }
+  return { target, verify }
+}
+
+/** @param {string | undefined} only @returns {string[]} */
+function targetsFor(only) {
+  return only === undefined ? [...TARGETS] : [only]
+}
+
+/**
+ * Check the existing `dist/<target>` trees: every file in them must be one the
+ * whitelist packages. Builds nothing.
+ * @param {string[]} argv
+ * @returns {Promise<void>}
+ */
+async function verify(argv) {
+  const { target: only } = parseArguments(argv)
+  let failed = false
+  for (const target of targetsFor(only)) {
+    const directory = join(distDir, target)
+    /** @type {string[]} */
+    let strays
+    try {
+      strays = await strayFiles(directory)
+    } catch (error) {
+      failed = true
+      console.error(`build-extension: dist/${target} cannot be checked: ${error.message} (build it first)`)
+      continue
+    }
+    if (strays.length === 0) {
+      console.log(`build-extension: dist/${target}: every file is packaged`)
+      continue
+    }
+    failed = true
+    console.error(`build-extension: dist/${target} holds ${strays.length} file(s) the whitelist does not package:`)
+    for (const stray of strays) console.error(`  - ${stray}`)
+  }
+  if (failed) throw new Error('a built target holds files that must not ship')
 }
 
 /**
@@ -282,7 +367,7 @@ async function buildTarget(target, source) {
   // nothing so the directory is exactly what this run copied.
   await rm(destination, { recursive: true, force: true })
   await mkdir(destination, { recursive: true })
-  const files = await copyTree(sourceDir, destination)
+  const files = await copyPackagedTree(sourceDir, destination)
   const label = relative(root, destination).split('\\').join('/')
 
   if (target === 'firefox') {
@@ -302,8 +387,7 @@ async function buildTarget(target, source) {
  * @returns {Promise<void>}
  */
 async function build(argv) {
-  const only = parseTarget(argv)
-  const targets = only === undefined ? [...TARGETS] : [only]
+  const { target: only } = parseArguments(argv)
   const manifestSource = await readFile(join(sourceDir, 'manifest.json'), 'utf8')
   const manifest = JSON.parse(manifestSource.replace(/^\uFEFF/, ''))
   const swSource = await readFile(join(sourceDir, SERVICE_WORKER), 'utf8')
@@ -318,7 +402,7 @@ async function build(argv) {
   console.log(`build-extension: service worker mirrors manifest.background.scripts (${comparison.actual.length} files)`)
 
   for (const note of sourceManifestNotes(manifest)) console.log(`build-extension: note: ${note}`)
-  for (const target of targets) await buildTarget(target, manifest)
+  for (const target of targetsFor(only)) await buildTarget(target, manifest)
 }
 
 // Importable for the tests that check the rules above; only a direct run builds.
@@ -328,7 +412,8 @@ const invokedDirectly =
 
 if (invokedDirectly) {
   try {
-    await build(process.argv.slice(2))
+    if (parseArguments(process.argv.slice(2)).verify) await verify(process.argv.slice(2))
+    else await build(process.argv.slice(2))
   } catch (error) {
     console.error(`build-extension: ${error.message}`)
     process.exitCode = 1

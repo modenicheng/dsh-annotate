@@ -107,6 +107,16 @@ runs:
           echo "::warning::the artifacts carry version $ff_version/$cr_version but the release is v$product_version. §4.1 wants them bumped atomically; every publish lane will refuse to submit them."
         fi
 
+    # §4.4: a target holds only what build-extension.mjs's whitelist packages
+    # (manifest.json and the shipped trees). The build copies from that
+    # whitelist; this re-checks the built directories rather than trusting the
+    # script (§4.10), so a stray file — test/, package.json,
+    # amo-metadata.json, build debris — stops the line before anything is
+    # zipped.
+    - name: Verify the built targets hold only packaged files
+      shell: bash
+      run: node scripts/build-extension.mjs --verify
+
     # The zips sit at the root of each archive, which is what both stores
     # expect. `-X` drops extra file attributes; there is no bundler (D1).
     - name: Package the store zips
@@ -115,24 +125,6 @@ runs:
         set -euo pipefail
         assets="$GITHUB_WORKSPACE/dist/release-assets"
         version="${{ inputs.version }}"
-        # §4.4: package.json, amo-metadata.json and test/ must not ship.
-        # build-extension.mjs skips their contents and can leave an empty
-        # test/ directory behind; drop that, and stop loudly if any of them
-        # would actually end up in a target.
-        for target in firefox chromium; do
-          for stray in package.json amo-metadata.json; do
-            if [ -e "dist/$target/$stray" ]; then
-              echo "::error::dist/$target/$stray must not be packaged (§4.4)"
-              exit 1
-            fi
-          done
-          if [ -d "dist/$target/test" ]; then
-            if ! rmdir "dist/$target/test" 2>/dev/null; then
-              echo "::error::dist/$target/test still contains files; the store artifact must exclude test/ (§4.4)"
-              exit 1
-            fi
-          fi
-        done
         rm -rf "$assets"
         mkdir -p "$assets"
         (cd dist/firefox && zip -q -r -X "$assets/dsh-marker-firefox-$version.zip" .)
