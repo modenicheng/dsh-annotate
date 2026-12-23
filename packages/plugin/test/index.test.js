@@ -50,7 +50,7 @@ async function profile() {
  * absent, as in a profile without them) and nothing but the profile directory
  * on disk. Returns everything it registered plus a shutdown that runs the
  * disposers in reverse order. `$DSH_HOME` must already point at the profile.
- * @param {{ attachments?: any }} [options]
+ * @param {{ attachments?: any, connection?: any, connectionKeys?: string[] }} [options]
  */
 async function mount(options = {}) {
   /** @type {{ label: string | undefined, dispose: any }[]} */
@@ -61,6 +61,7 @@ async function mount(options = {}) {
   const routes = new Map()
   /** @type {string[]} */
   const warnings = []
+  const connectionKeys = new Set(options.connectionKeys ?? [])
   const logger = {
     debug() {},
     info() {},
@@ -90,12 +91,19 @@ async function mount(options = {}) {
   }
   const ctx = {
     logger: () => logger,
-    get: (service) => (service === 'attachments' ? options.attachments : undefined),
+    get: (service) => {
+      if (service === 'attachments') return options.attachments
+      if (service === 'connection' && connectionKeys.has('connection')) return options.connection
+      return undefined
+    },
     effect,
     inject: (services, callback) => {
       // The webServer context carries `on` too: the extension-route admission
       // registers its `webserver/authorize` listener there (see extgate.js).
       if (services.length === 1 && services[0] === 'webServer') callback({ webServer, effect, on: () => () => {} })
+      if (services.length === 2 && services[0] === 'connection' && connectionKeys.has(services[1])) {
+        callback({ connection: options.connection })
+      }
       return () => {}
     },
     on: () => () => {},
@@ -208,3 +216,19 @@ test('an attachment service without saveImage is reported as such, not as a Type
   assert.match(host.warnings.join('\n'), /no attachment service is mounted/)
   assert.doesNotMatch(host.warnings.join('\n'), /is not a function/)
 })
+
+for (const key of ['connection.authentication', 'connection:authentication']) {
+  test(`the page gate binds ${key} for a fence-bearing Connection`, async (t) => {
+    const { mount: mountProfile } = await withProfile(t)
+    const host = await mountProfile({
+      connection: { admit: () => ({ rejection: 401 }) },
+      connectionKeys: [key],
+    })
+    const rpc = host.routes.get(WEBVIEW_RPC_PATH)?.handler
+    assert.notEqual(rpc, undefined)
+
+    const reply = await call(rpc, WEBVIEW_RPC_PATH, { method: 'POST', headers: PAGE, body: '{}' })
+    assert.equal(reply.status, 401)
+    assert.equal(reply.body.error, 'auth')
+  })
+}

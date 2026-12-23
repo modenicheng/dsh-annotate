@@ -83,6 +83,32 @@ test('catalog carries title, workspace and activity per row', async () => {
   assert.deepEqual(first.workspace, { id: 'w-beta', title: 'beta', path: 'D:/coding/beta' })
 })
 
+test('catalog reads DSH 0.4 workspace paths from the default environment and searches them', async () => {
+  const directories = { 'env-alpha': 'D:/coding/alpha', 'env-beta': 'D:/coding/beta' }
+  const modern = services({
+    workspaceRegistry: {
+      environments: { mainDirectory: (id) => directories[id] },
+      list: () => [
+        { id: 'w-alpha', title: 'alpha', defaultEnvironmentId: 'env-alpha', sessionIds: ['s-old'] },
+        {
+          id: 'w-beta',
+          title: 'beta',
+          defaultEnvironmentId: 'env-beta',
+          sessionIds: ['s-new', 's-blank'],
+        },
+      ],
+    },
+  })
+  const [first] = (await createSessionCatalog({ get: lookup(modern) }).list()).items
+  assert.deepEqual(first.workspace, { id: 'w-beta', title: 'beta', path: 'D:/coding/beta' })
+
+  const matched = await createSessionCatalog({ get: lookup(modern) }).list({ query: 'coding/beta' })
+  assert.deepEqual(
+    matched.items.map((item) => item.id),
+    ['s-new', 's-blank'],
+  )
+})
+
 test('catalog leaves workspace null when no workspace claims the session', async () => {
   const catalog = createSessionCatalog({ get: lookup(services()) })
   const orphan = (await catalog.list()).items.find((item) => item.id === 's-blank')
