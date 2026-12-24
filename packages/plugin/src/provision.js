@@ -7,8 +7,9 @@
  * workspace registry. Three workspace modes:
  *
  *   - `default`  the deployment's first-use Workspace ("默认工作区"), joined by
- *                its fixed title when the registry has it; a bare no-location
- *                create otherwise;
+ *                the registry's durable default identity when it has one (the
+ *                fixed title on hosts without `initializeDefault`); a bare
+ *                no-location create otherwise;
  *   - `existing` one registered workspace by id, the Session joins it;
  *   - `new`      an absolute path (and optional title), registered first — a
  *                missing directory is created here (the registry itself will
