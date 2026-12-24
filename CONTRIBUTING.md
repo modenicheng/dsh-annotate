@@ -15,8 +15,8 @@ repository: plain ESM JavaScript, no build step, and one runtime dependency
   `about:debugging`.
 - The Node 22 floor is for developing this repository only. Running the plugin
   needs whatever the installed DSH requires (its `engines.node`: `>=24.9.0` on
-  0.2.2, `^24.22.3 || >=26.13.1` on 0.3.0) — see the README's requirement
-  table.
+  0.2.2, `^24.22.3 || >=26.13.1` on 0.3.0 and 0.4.0 alpha) — see the README's
+  requirement table.
 
 ## Layout
 

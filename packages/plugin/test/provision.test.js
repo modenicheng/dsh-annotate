@@ -60,6 +60,24 @@ test('listWorkspaces reports the registry rows', async () => {
   ])
 })
 
+test('listWorkspaces reads DSH 0.4 workspace directories from their default environments', async () => {
+  const directories = { 'env-alpha': 'D:/coding/alpha', 'env-beta': 'D:/coding/beta' }
+  const svc = services({
+    workspaceRegistry: {
+      environments: { mainDirectory: (id) => directories[id] },
+      list: () => [
+        { id: 'w-alpha', title: 'alpha', defaultEnvironmentId: 'env-alpha', sessionIds: [] },
+        { id: 'w-beta', title: 'beta', defaultEnvironmentId: 'env-beta', sessionIds: [] },
+      ],
+    },
+  })
+
+  assert.deepEqual(await provisionerOf(svc).listWorkspaces(), [
+    { id: 'w-alpha', title: 'alpha', path: 'D:/coding/alpha' },
+    { id: 'w-beta', title: 'beta', path: 'D:/coding/beta' },
+  ])
+})
+
 test('mode default asks the controller for its own default location', async () => {
   const svc = services()
   const value = await provisionerOf(svc).createSession({ mode: 'default' })
@@ -110,6 +128,33 @@ test('mode default reuses the default workspace blank session', async () => {
   await createProvisioner({ get: lookup(svc), catalog, logger: { warn() {} } }).createSession({ mode: 'default' })
 
   assert.deepEqual(svc.__created, [{ workspaceId: 'w-default', sessionId: 'blank-1' }])
+})
+
+test('mode default follows the registry default identity, not a workspace title', async () => {
+  const durable = {
+    id: 'w-default',
+    title: 'Renamed default',
+    defaultEnvironmentId: 'env-default',
+    sessionIds: [],
+  }
+  const svc = services({
+    workspaceRegistry: {
+      environments: { mainDirectory: (id) => (id === 'env-default' ? 'D:/documents/default-workspace' : '') },
+      list: () => [{ id: 'w-other', title: 'default-workspace', defaultEnvironmentId: 'env-other', sessionIds: [] }],
+      initializeDefault: async () => durable,
+      create: async () => {
+        throw new Error('unexpected')
+      },
+    },
+  })
+  const value = await provisionerOf(svc).createSession({ mode: 'default' })
+
+  assert.deepEqual(value.workspace, {
+    id: 'w-default',
+    title: 'Renamed default',
+    path: 'D:/documents/default-workspace',
+  })
+  assert.deepEqual(svc.__created, [{ workspaceId: 'w-default' }])
 })
 
 test('mode existing joins the named workspace', async () => {
@@ -188,6 +233,28 @@ test('mode new registers the directory first and joins it', async () => {
 
   assert.equal(value.workspace.id, 'w-made')
   assert.equal(value.workspace.path, 'D:/coding/fresh')
+  assert.deepEqual(svc.__created, [{ workspaceId: 'w-made' }])
+})
+
+test('mode new reports the directory from the DSH 0.4 default environment', async () => {
+  const svc = services({
+    workspaceRegistry: {
+      environments: { mainDirectory: (id) => (id === 'env-fresh' ? 'D:/real/fresh' : '') },
+      list: () => [],
+      create: async (_path, title) => ({
+        id: 'w-made',
+        title: title ?? 'made',
+        defaultEnvironmentId: 'env-fresh',
+      }),
+    },
+  })
+  const value = await provisionerOf(svc).createSession({
+    mode: 'new',
+    path: 'D:/coding/fresh',
+    title: 'Fresh',
+  })
+
+  assert.deepEqual(value.workspace, { id: 'w-made', title: 'Fresh', path: 'D:/real/fresh' })
   assert.deepEqual(svc.__created, [{ workspaceId: 'w-made' }])
 })
 

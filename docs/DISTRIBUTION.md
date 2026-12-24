@@ -437,7 +437,7 @@ installs a published `@deepseek-ai/dsh` into `$RUNNER_TEMP`, links
 on 127.0.0.1:3081, and runs the two smoke scripts against it:
 `scripts/smoke-origin.mjs` — the extension's own requests over raw
 `node:http`, with the `moz-extension://` / `chrome-extension://` Origin the
-DSH 0.3 webserver fence refuses
+DSH 0.3 and newer webserver fence refuses
 ([#64](https://github.com/modenicheng/dsh-annotate/pull/64)) — and
 `scripts/smoke-ws.mjs`, the bridge round trip. A unit test cannot boot the
 host, and the Node client `smoke-ws.mjs` uses sends no Origin at all, so this

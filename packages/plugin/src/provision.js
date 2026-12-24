@@ -7,8 +7,9 @@
  * workspace registry. Three workspace modes:
  *
  *   - `default`  the deployment's first-use Workspace ("默认工作区"), joined by
- *                its fixed title when the registry has it; a bare no-location
- *                create otherwise;
+ *                the registry's durable default identity when it has one (the
+ *                fixed title on hosts without `initializeDefault`); a bare
+ *                no-location create otherwise;
  *   - `existing` one registered workspace by id, the Session joins it;
  *   - `new`      an absolute path (and optional title), registered first — a
  *                missing directory is created here (the registry itself will
@@ -26,15 +27,10 @@ import { mkdir } from 'node:fs/promises'
 
 import { readJsonBody } from './body.js'
 import { LIMITS, SESSION_CREATE_PATH, validateSessionCreateRequest } from './protocol.js'
+import { defaultWorkspace, describeWorkspace } from './workspaces.js'
 
 /** The Client picks its workspace rows per open; a second of staleness is invisible. */
 const WORKSPACES_TTL_MS = 1_000
-
-/**
- * Fixed first-use Workspace title (DSH's `DEFAULT_WORKSPACE_DIRECTORY`, on the
- * Documents path). Language-neutral by design, so a title comparison is enough.
- */
-const DEFAULT_WORKSPACE_TITLE = 'default-workspace'
 
 /**
  * @param {object} options
@@ -63,7 +59,7 @@ export function createProvisioner({ get, catalog, onCreated, logger, now = Date.
     const items = []
     try {
       for (const workspace of registry.list()) {
-        items.push({ id: workspace.id, title: workspace.title, path: workspace.path })
+        items.push(describeWorkspace(registry, workspace))
       }
     } catch (error) {
       throw new Error(`the workspace registry could not be read (${messageOf(error)})`)
@@ -95,18 +91,23 @@ export function createProvisioner({ get, catalog, onCreated, logger, now = Date.
       request = await requestFor(workspace)
     } else {
       // `default` is the row the Client labels "默认工作区": the deployment's
-      // first-use Workspace, recognised by its fixed title. A Session created
-      // without it belongs to no Workspace row and never shows in that group,
-      // so join it when the registry has it. A registry that cannot be read
-      // (missing, or a failed scan) keeps the bare no-location create: this
-      // mode has always worked without one.
+      // first-use Workspace. A Session created without it belongs to no
+      // Workspace row and never shows in that group, so join it when the
+      // registry has one. A registry that cannot be read (missing, or a failed
+      // scan) keeps the bare no-location create: this mode has always worked
+      // without one.
       try {
-        const items = await listWorkspaces()
-        workspace = items.find((item) => item.title === DEFAULT_WORKSPACE_TITLE) ?? null
+        const registry = get('workspaceRegistry')
+        if (registry !== undefined) {
+          const found = await defaultWorkspace(registry)
+          if (found !== undefined && found !== null) {
+            workspace = describeWorkspace(registry, found)
+            request = await requestFor(workspace)
+          }
+        }
       } catch {
         workspace = null
       }
-      if (workspace !== null) request = await requestFor(workspace)
     }
 
     const value = await controller.create(request)
@@ -201,7 +202,7 @@ export function createProvisioner({ get, catalog, onCreated, logger, now = Date.
   async function register(registry, path, title) {
     const workspace = await registry.create(path, title)
     workspaceCache = null
-    return { id: workspace.id, title: workspace.title, path: workspace.path }
+    return describeWorkspace(registry, workspace)
   }
 
   return { listWorkspaces, createSession }

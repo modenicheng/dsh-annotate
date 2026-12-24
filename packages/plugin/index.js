@@ -174,12 +174,20 @@ export async function apply(ctx, config = {}) {
 
   /** @type {any} */
   let connectionWithAuth
-  ctx.inject(['connection', 'connection.authentication'], (connCtx) => {
+  let connectionBindings = 0
+  const bindConnection = (connCtx) => {
     connectionWithAuth = connCtx.connection
+    connectionBindings += 1
     return () => {
-      connectionWithAuth = undefined
+      connectionBindings -= 1
+      if (connectionBindings === 0) connectionWithAuth = undefined
     }
-  })
+  }
+  // DSH 0.4 names the associated service `connection:authentication`; DSH
+  // 0.2/0.3 only know the dotted key. Register both so either lineage supplies
+  // the fence-bearing Connection for the page routes below.
+  ctx.inject(['connection', 'connection:authentication'], bindConnection)
+  ctx.inject(['connection', 'connection.authentication'], bindConnection)
 
   ctx.inject(['webServer'], (webCtx) => {
     // The five GUI routes share one gate: the host Connection fence where it
@@ -192,7 +200,7 @@ export async function apply(ctx, config = {}) {
         if (connectionWithAuth !== undefined) return connectionWithAuth
         const raw = ctx.get('connection')
         // DSH 0.3 replaced requestRejection with admit; accept either so a
-        // host that lacks connection.authentication still gets the fence.
+        // host that lacks connection:authentication still gets the fence.
         return hasConnectionFence(raw) ? raw : undefined
       },
       logger,
