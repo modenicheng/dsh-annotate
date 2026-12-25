@@ -129,5 +129,6 @@ run). By contributing you agree to license your work under the MIT license in
 A change to the plugin's webserver routes should also be exercised against a
 real `dsh web`: `node scripts/smoke-origin.mjs http://127.0.0.1:3080` sends the
 extension's requests with the extension Origin, and `node scripts/smoke-ws.mjs`
-walks the bridge ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.11; CI runs
-both on demand against the released hosts).
+walks the bridge ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.11; the DSH
+compatibility workflow runs both after relevant pushes to `main` and on demand
+against the released hosts).

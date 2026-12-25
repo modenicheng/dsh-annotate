@@ -556,7 +556,7 @@ https://github.com/modenicheng/dsh-annotate
 3. Once published, the listing is live for all users at once unless a staged rollout is configured.
    Rollback to the previous published version is a dashboard action; a rollback is not an uninstall
    for anyone who already has the new version.
-4. For later versions, add the CWS credentials to the protected `release` environment:
+4. For later versions, add the CWS credentials to the `release` environment:
    a Google Cloud project with the Chrome Web Store API enabled, an OAuth **Desktop app** client,
    a refresh token for `https://www.googleapis.com/auth/chromewebstore`, then `CWS_CLIENT_ID`,
    `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN` as secrets and `CWS_PUBLISHER_ID`, `CWS_ITEM_ID`,
