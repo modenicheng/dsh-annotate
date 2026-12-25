@@ -282,10 +282,16 @@ Triggers:
   skips the attach, the npm publish, and every store lane.
 - `concurrency: { group: release, cancel-in-progress: false }`. Never cancel a
   publishing run.
-- Protect `v*` tags so only release-please can move release tags. The `release`
-  environment needs no reviewers: anyone who can publish a draft release or
-  dispatch `release.yml` for it already holds the release permission the
-  environment would ask them to approve.
+- Repository rulesets protect `main` (pull requests only, the seven CI checks
+  below required, no deletion or force-push) and `dev` (no deletion or
+  force-push, no status-check gate so `sync-dev` can fast-forward it). The
+  required checks are `test (Node 22)`, `test (Node 24)`, `test (Node 26)`,
+  `format`, `extension manifest`, `dependency review`, and `audit production
+  dependencies`, all from `ci.yml`. A `v*` tag ruleset so only release-please
+  can move release tags is still a follow-up. The `release` environment needs
+  no reviewers: anyone who can publish a draft release or dispatch
+  `release.yml` for it already holds the release permission the environment
+  would ask them to approve.
 
 release-please owns the version bump (`release-please-config.json`, package at
 the repository root): it reads the Conventional Commits on `main`, maintains a
