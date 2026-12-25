@@ -24,15 +24,19 @@ name: Release
 #                       failure into a red run after every lane has had a turn
 #
 # Invariants kept from §4.3–§4.10:
-#   * two human gates: merging the Release PR decides the version and the
-#     changelog; the draft's Publish click gates every registry and store;
+#   * the human gates are merging the Release PR (version and changelog) and
+#     the draft's Publish click (every registry and store). The `release`
+#     environment only scopes secrets and variables; it has no required
+#     reviewers, so Publish is the one release approval and no lane asks for
+#     a deployment approval afterwards;
 #   * a lane without credentials skips with a notice and the run stays green;
 #   * a dry run uploads nothing — every lane, npm included, is gated on it;
 #   * the npm lane stays in this file with no `environment:`: the npm
 #     trusted-publisher registration names release.yml (§6.1).
 #
-# Store credentials live in the protected `release` environment (§4.8), all
-# optional:
+# Store credentials live in the `release` environment (§4.8), all optional.
+# The environment is scoped for its secrets and variables, not protected by
+# reviewers: publishing the draft is the human gate (§4.3).
 #   AMO_JWT_ISSUER, AMO_JWT_SECRET      AMO API keys (addons.mozilla.org)
 #   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN   Google OAuth client
 #   vars.CWS_PUBLISHER_ID, vars.CWS_ITEM_ID               CWS ids; item exists
