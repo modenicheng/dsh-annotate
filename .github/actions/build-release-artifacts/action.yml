@@ -35,6 +35,14 @@ runs:
       shell: bash
       run: node scripts/check-syntax.mjs
 
+    - name: Lint
+      shell: bash
+      run: pnpm run lint
+
+    - name: Check formatting
+      shell: bash
+      run: pnpm run fmt:check
+
     - name: Run unit tests
       shell: bash
       run: node --test "packages/*/test/*.test.js"
