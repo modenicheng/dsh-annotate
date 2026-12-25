@@ -3,16 +3,18 @@ description: >
   Phase 1 of the release pipeline (docs/DISTRIBUTION.md §4.3): run the CI gate
   on the tag, build both store zips and the npm tarball once, checksum every
   asset, and attach them to the DRAFT release. This action never touches a
-  registry or a store; the Publish click on the draft is the human gate. The
-  caller has already verified the tag names the package version and is an
-  ancestor of main, and has installed the toolchain
-  (.github/actions/toolchain).
+  registry or a store; the Publish click on the draft is the human gate. With
+  dry_run=true it still verifies the tag and builds and checksums every
+  artifact, but skips the draft attach. The caller has already verified the
+  tag names the package version and is an ancestor of main, and has installed
+  the toolchain (.github/actions/toolchain).
 
-  The only caller is the release-please path: release-please merged the
-  Release PR, tagged vX.Y.Z, and opened the draft release with the changelog
-  as its body, so this action attaches to that draft and never rewrites its
-  notes. A missing draft is an error, not something to open here — a version
-  that skipped release-please cannot ship.
+  The caller is the draft job: normally release-please has merged the Release
+  PR, tagged vX.Y.Z, and opened the draft release with the changelog as its
+  body, so this action attaches to that draft and never rewrites its notes. A
+  missing draft is an error, not something to open here — a version that
+  skipped release-please cannot ship. A dry run runs the same build without
+  the attach.
 
 inputs:
   version:
@@ -21,6 +23,10 @@ inputs:
   tag:
     description: The release tag being built; names the draft to attach to.
     required: true
+  dry_run:
+    description: Build and verify without attaching the artifacts (default false).
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -155,12 +161,19 @@ runs:
         # the prefix; the fetcher normalizes both shapes).
         ( cd "$assets" && sha256sum ./*.tgz ./*.zip | sed 's/  \.\//  /' > checksums.txt && cat checksums.txt )
 
+    - name: Report the dry run
+      if: inputs.dry_run == 'true'
+      shell: bash
+      run: |
+        echo "::notice::dry run: verified the tag and built/checksummed every artifact; nothing was attached or uploaded."
+
     # release-please opened the draft release — with the changelog as its
     # body — before this job ran; attach the built artifacts to it. The
     # release may lag a few seconds behind the tag, hence the wait; a draft
     # that never appears is an error; there is deliberately no path that
     # opens a release here.
     - name: Attach the artifacts to the draft release
+      if: inputs.dry_run != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

@@ -257,7 +257,10 @@ published, its own assets are the checksummed bytes, and the artifact's version
 names the tag), so one lane's red never blocks another lane's submission. The
 version gates that a shared pre-flight used to run once are now each lane's
 first steps; the tag's own CI gate ran at draft time, when the artifacts were
-built and attached.
+built and attached. The draft job also overlays `.github/actions` from the run
+ref (the dispatched branch, or `main` on a release) before using its local
+actions, as the publish lanes do: an action fix or a dry-run replay reaches an
+already-cut tag while the product tree and scripts still come from the tag.
 
 Triggers:
 
@@ -274,7 +277,9 @@ Triggers:
   with a `v*` tag protection rule so only release-please can move release
   tags.
 - `workflow_dispatch` with an explicit tag for retries, so a failed upload does
-  not require re-tagging.
+  not require re-tagging. `build_draft: true` replays the draft job only;
+  `dry_run: true` runs the tag gate and the whole draft build/validation but
+  skips the attach, the npm publish, and every store lane.
 - `concurrency: { group: release, cancel-in-progress: false }`. Never cancel a
   publishing run.
 - Protect `v*` tags so only release-please can move release tags. The `release`
@@ -406,9 +411,10 @@ byte-identical output, signed or unsigned.
 Cheap, and directly useful for this repository. The dependency and code
 scanning items are wired into CI; the rest are still candidates:
 
-- **Dry run.** `workflow_dispatch` with `dry_run: true` builds, validates, and
-  renders the release notes without uploading. Store versions are permanent, so
-  the pipeline must be testable without burning one.
+- **Dry run.** `workflow_dispatch` with `dry_run: true` runs the tag gate and
+  the draft build (tests, lint, format, manifests, artifacts, checksums) but
+  skips the draft attach and every publish lane. Store versions are permanent,
+  so the pipeline must be testable without burning one.
 - **Validate what ships.** Run `check-manifest` and the store pre-flight against
   the generated target directory and the zip contents, not the source tree. The
   source tree is not the artifact.
