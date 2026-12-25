@@ -7,16 +7,32 @@ name: DSH compatibility
 # a unit test cannot boot the host, and smoke-ws.mjs's Node client sends no
 # Origin at all — smoke-origin.mjs was written for exactly this run.
 #
-# Manual for now (workflow_dispatch): each leg installs ~650 packages from npm
-# and takes minutes. Promote it to a schedule or a path trigger once it has
-# proven stable (docs/DISTRIBUTION.md §4.11); the versions under test live in
-# the matrix below.
+# Runs after a change lands on main — and only when a path that can move the
+# bridge or route admission changed — plus on workflow_dispatch. It is not a
+# dev-branch or pull-request check on purpose: each leg installs ~650 packages
+# from npm and takes minutes, and the integrated main tree is what users run
+# (docs/DISTRIBUTION.md §4.11). The versions under test live in the matrix below.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/plugin/index.js'
+      - 'packages/plugin/client.js'
+      - 'packages/plugin/cordis.patch.yml'
+      - 'packages/plugin/src/**'
+      - 'packages/protocol/src/**'
+      - 'scripts/smoke-*.mjs'
+      - '.github/workflows/dsh-compat.yml'
+      - '.github/actions/toolchain/action.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: dsh-compat-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   smoke:
