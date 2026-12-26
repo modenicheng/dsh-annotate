@@ -24,15 +24,21 @@ name: Release
 #                       failure into a red run after every lane has had a turn
 #
 # Invariants kept from §4.3–§4.10:
-#   * two human gates: merging the Release PR decides the version and the
-#     changelog; the draft's Publish click gates every registry and store;
+#   * the human gates are merging the Release PR (version and changelog) and
+#     the draft's Publish click (every registry and store). The `release`
+#     environment only scopes secrets and variables; it has no required
+#     reviewers, so Publish is the one release approval and no lane asks for
+#     a deployment approval afterwards;
 #   * a lane without credentials skips with a notice and the run stays green;
-#   * a dry run uploads nothing — every lane, npm included, is gated on it;
+#   * a dry run runs the draft build (tag gate, tests, manifests, artifacts,
+#     checksums) with the attach step skipped, and every publish lane is gated
+#     on the same dry_run output — so it uploads nothing;
 #   * the npm lane stays in this file with no `environment:`: the npm
 #     trusted-publisher registration names release.yml (§6.1).
 #
-# Store credentials live in the protected `release` environment (§4.8), all
-# optional:
+# Store credentials live in the `release` environment (§4.8), all optional.
+# The environment is scoped for its secrets and variables, not protected by
+# reviewers: publishing the draft is the human gate (§4.3).
 #   AMO_JWT_ISSUER, AMO_JWT_SECRET      AMO API keys (addons.mozilla.org)
 #   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN   Google OAuth client
 #   vars.CWS_PUBLISHER_ID, vars.CWS_ITEM_ID               CWS ids; item exists
@@ -55,6 +61,11 @@ on:
         required: false
         default: false
         type: boolean
+      dry_run:
+        description: Run the draft build and verification without attaching artifacts or publishing
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
@@ -67,7 +78,7 @@ on:
         default: false
         type: boolean
       dry_run:
-        description: Build and validate without uploading anything (release assets, npm, or stores)
+        description: Build and validate the tag and artifacts without attaching or uploading anything (draft release, npm, or stores)
         required: false
         default: false
         type: boolean
@@ -90,8 +101,9 @@ jobs:
     # here), never 'workflow_call' - an event_name gate can never match - so
     # the gate is the explicit build_draft input. The same input lets a
     # workflow_dispatch replay the draft phase alone when its build was
-    # skipped or failed; every publish lane stays off.
-    if: inputs.build_draft == true
+    # skipped or failed; every publish lane stays off. A dry run uses the same
+    # job but skips the draft attach step inside the action.
+    if: inputs.build_draft == true || inputs.dry_run == true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -129,6 +141,18 @@ jobs:
             exit 1
           fi
 
+      # A job-local `uses: ./...` action is read from the checked-out tag's
+      # tree, frozen at cut time. Overlay the run ref's release actions, as the
+      # publish lanes do, so a build-action fix or a dry run works for an
+      # already-cut tag; the product tree and scripts still come from the tag.
+      - name: Refresh the release actions from the run ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="${{ github.event_name == 'release' && 'main' || github.ref_name }}"
+          git fetch --no-tags origin "$ref"
+          git checkout FETCH_HEAD -- .github/actions
+
       - name: Install the toolchain
         uses: ./.github/actions/toolchain
 
@@ -137,6 +161,7 @@ jobs:
         with:
           version: ${{ steps.version.outputs.value }}
           tag: ${{ env.TAG }}
+          dry_run: ${{ inputs.dry_run }}
 
   # Detect once, before any lane runs: which stores have credentials, and is
   # this a dry run. Secrets may not appear in `if:` expressions (§4.8), so
@@ -175,7 +200,7 @@ jobs:
           EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
           EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
           EDGE_PUBLISH: ${{ vars.EDGE_PUBLISH }}
-          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           if [ -n "${AMO_JWT_ISSUER:-}" ] && [ -n "${AMO_JWT_SECRET:-}" ]; then amo=true; else amo=false; fi
@@ -426,18 +451,20 @@ jobs:
     name: release summary
     # always(): this job states the verdict after every lane has had its
     # turn, including when a lane failed or the phase itself never ran. The
-    # phase gate keeps the tag-push (draft) run free of this job.
+    # phase gate keeps draft-only runs free of this job; a dry run includes the
+    # draft result in the verdict.
     if: >-
       always() &&
       (github.event_name == 'release' ||
        (github.event_name == 'workflow_dispatch' && inputs.tag != '')) &&
       inputs.build_draft != true
-    needs: [channels, npm, amo, cws, edge]
+    needs: [draft, channels, npm, amo, cws, edge]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Report every lane, then fail the run if any failed
         env:
+          RESULT_DRAFT: ${{ needs.draft.result }}
           RESULT_CHANNELS: ${{ needs.channels.result }}
           RESULT_NPM: ${{ needs.npm.result }}
           RESULT_AMO: ${{ needs.amo.result }}
@@ -450,12 +477,14 @@ jobs:
           DRY_RUN: ${{ needs.channels.outputs.dry_run }}
         run: |
           set -euo pipefail
+          echo "draft    : $RESULT_DRAFT"
           echo "channels : $RESULT_CHANNELS"
           echo "npm      : $RESULT_NPM"
           echo "amo      : $RESULT_AMO (credentials detected: $AMO_READY)"
           echo "cws      : $RESULT_CWS (credentials detected: $CWS_READY)"
           echo "edge     : $RESULT_EDGE (credentials detected: $EDGE_READY, publish opt-in: $EDGE_PUBLISH)"
           failed=""
+          if [ "$RESULT_DRAFT" = "failure" ]; then failed="$failed draft"; fi
           if [ "$RESULT_CHANNELS" = "failure" ]; then failed="$failed channels"; fi
           if [ "$RESULT_NPM" = "failure" ]; then failed="$failed npm"; fi
           if [ "$RESULT_AMO" = "failure" ]; then failed="$failed amo"; fi
@@ -466,7 +495,7 @@ jobs:
             exit 1
           fi
           if [ "$DRY_RUN" = "true" ]; then
-            echo "::notice::dry run complete: nothing was uploaded (every lane skips on a dry run; use build_draft to validate a tag's artifacts). Detected channels: AMO=$AMO_READY CWS=$CWS_READY Edge=vars.EDGE_PUBLISH."
+            echo "::notice::dry run complete: the draft build ran and nothing was attached or uploaded (draft=$RESULT_DRAFT). Detected channels: AMO=$AMO_READY CWS=$CWS_READY Edge=vars.EDGE_PUBLISH."
           else
             echo "::notice::release phase finished without a hard failure. Submitted lanes are pending their store's review, not live; skipped lanes were not submitted."
           fi
