@@ -235,6 +235,11 @@ The draft is the human gate. It also decouples "the code is released" from
 review for days, so the GitHub Release must be publishable before the store
 entries are live.
 
+Publishing the draft is the only release approval after the Release PR is
+merged. The `release` environment exists to scope the store credentials and
+variables, not to add a second gate: it has no required reviewers, so the
+lanes start as soon as the release is published.
+
 The implemented pipeline has exactly this shape. `.github/workflows/release.yml`
 is only the dispatcher; the lane bodies live in `.github/actions/`
 (`build-release-artifacts`, `npm-publish`, `amo-submit`, `cws-submit`,
@@ -252,7 +257,10 @@ published, its own assets are the checksummed bytes, and the artifact's version
 names the tag), so one lane's red never blocks another lane's submission. The
 version gates that a shared pre-flight used to run once are now each lane's
 first steps; the tag's own CI gate ran at draft time, when the artifacts were
-built and attached.
+built and attached. The draft job also overlays `.github/actions` from the run
+ref (the dispatched branch, or `main` on a release) before using its local
+actions, as the publish lanes do: an action fix or a dry-run replay reaches an
+already-cut tag while the product tree and scripts still come from the tag.
 
 Triggers:
 
@@ -269,11 +277,21 @@ Triggers:
   with a `v*` tag protection rule so only release-please can move release
   tags.
 - `workflow_dispatch` with an explicit tag for retries, so a failed upload does
-  not require re-tagging.
+  not require re-tagging. `build_draft: true` replays the draft job only;
+  `dry_run: true` runs the tag gate and the whole draft build/validation but
+  skips the attach, the npm publish, and every store lane.
 - `concurrency: { group: release, cancel-in-progress: false }`. Never cancel a
   publishing run.
-- Protect `v*` tags and require the release environment's reviewers; otherwise
-  anyone who can push a tag can publish.
+- Repository rulesets protect `main` (pull requests only, the seven CI checks
+  below required, no deletion or force-push) and `dev` (no deletion or
+  force-push, no status-check gate so `sync-dev` can fast-forward it). The
+  required checks are `test (Node 22)`, `test (Node 24)`, `test (Node 26)`,
+  `format`, `extension manifest`, `dependency review`, and `audit production
+  dependencies`, all from `ci.yml`. A `v*` tag ruleset so only release-please
+  can move release tags is still a follow-up. The `release` environment needs
+  no reviewers: anyone who can publish a draft release or dispatch
+  `release.yml` for it already holds the release permission the environment
+  would ask them to approve.
 
 release-please owns the version bump (`release-please-config.json`, package at
 the repository root): it reads the Conventional Commits on `main`, maintains a
@@ -366,9 +384,11 @@ the package, the tag is spent. Design for it:
 
 ### 4.8 Secrets and permissions
 
-- AMO JWT issuer/secret, CWS OAuth refresh token + item id, Edge API key, npm
-  token (or trusted publishing), all in a protected GitHub Environment with
-  required reviewers.
+- AMO JWT issuer/secret, CWS OAuth refresh token + item id, and Edge API key
+  live as secrets of the `release` GitHub Environment (npm uses OIDC trusted
+  publishing and needs none). That environment stages the store credentials;
+  it deliberately has no required reviewers, because publishing the draft is
+  already the release gate (§4.3).
 - `permissions: contents: write` only on the jobs that attach release assets —
   the `draft` job and the AMO lane (signed XPI); every other lane stays at
   `contents: read`, and the npm lane adds only `id-token: write`.
@@ -394,21 +414,33 @@ byte-identical output, signed or unsigned.
 
 ### 4.10 Adjacent infrastructure worth having
 
-Cheap, and directly useful for this repository:
+Cheap, and directly useful for this repository. The dependency and code
+scanning items are wired into CI; the rest are still candidates:
 
-- **Dry run.** `workflow_dispatch` with `dry_run: true` builds, validates, and
-  renders the release notes without uploading. Store versions are permanent, so
-  the pipeline must be testable without burning one.
+- **Dry run.** `workflow_dispatch` with `dry_run: true` runs the tag gate and
+  the draft build (tests, lint, format, manifests, artifacts, checksums) but
+  skips the draft attach and every publish lane. Store versions are permanent,
+  so the pipeline must be testable without burning one.
 - **Validate what ships.** Run `check-manifest` and the store pre-flight against
   the generated target directory and the zip contents, not the source tree. The
   source tree is not the artifact.
-- **Dependency updates.** Renovate or Dependabot for `ws`, the pinned action
-  SHAs, and `web-ext`. With no devDependencies the noise is minimal and the
-  security value is real.
-- **Dependency review and audit.** `actions/dependency-review-action` on PRs and
-  a production-only `pnpm audit`, which stays cheap with one runtime dependency.
-- **CodeQL for JavaScript.** The content script parses untrusted DOM and builds
-  selectors from it; static analysis is worth the free minutes.
+- **Dependency updates.** `.github/dependabot.yml` checks npm and GitHub Actions
+  weekly. The Actions entry lists `/.github/actions/*` explicitly because
+  Dependabot does not recurse into composite actions; `group-by:
+  dependency-name` keeps every directory on the same pin. Version-update PRs
+  target `dev`; security-update PRs always target the default branch (`main`)
+  because GitHub ignores `target-branch` for them, and `sync-dev` reconciles
+  those back. Dependabot alerts and security updates are enabled on the
+  repository. The global tools installed in workflow steps (`web-ext`, `npm`)
+  are not package dependencies and stay manually pinned.
+- **Dependency review and audit.** `ci.yml` runs
+  `actions/dependency-review-action` on every PR (fails on high severity) and
+  `pnpm audit --prod --audit-level high` on every run, which stays cheap with
+  one runtime dependency.
+- **CodeQL for JavaScript and GitHub Actions.**
+  `.github/workflows/codeql.yml` analyzes `javascript-typescript` and `actions`
+  on PRs into `main`, pushes to `main`, and a weekly schedule. Dev PRs stay on
+  the fast checks in `ci.yml`.
 - **A Windows CI job.** The README documents PowerShell paths and the tests are
   path-sensitive, but CI runs `ubuntu-latest` only today.
 - **Build provenance.** `actions/attest-build-provenance` for the zips, so a
@@ -437,25 +469,27 @@ installs a published `@deepseek-ai/dsh` into `$RUNNER_TEMP`, links
 on 127.0.0.1:3081, and runs the two smoke scripts against it:
 `scripts/smoke-origin.mjs` — the extension's own requests over raw
 `node:http`, with the `moz-extension://` / `chrome-extension://` Origin the
-DSH 0.3 webserver fence refuses
+DSH 0.3 and newer webserver fence refuses
 ([#64](https://github.com/modenicheng/dsh-annotate/pull/64)) — and
 `scripts/smoke-ws.mjs`, the bridge round trip. A unit test cannot boot the
 host, and the Node client `smoke-ws.mjs` uses sends no Origin at all, so this
 is the only automated check of the host's admission.
 
-It runs on `workflow_dispatch` only: each leg installs about 650 packages from
-npm, and the host is published as prereleases. Run it from Actions → "DSH
-compatibility" → Run workflow before a release that touches the plugin's
-routes, after a DSH release that changes the webserver, or when an extension
-user reports a 403. A newly added workflow can be dispatched only once its
-file exists on the default branch, so the first run happens after the first
-`dev→main` merge that carries it.
+It runs on a push to `main` that touches the plugin's runtime files, the
+protocol source, the smoke scripts, the workflow, or the toolchain action; it
+also runs on `workflow_dispatch`. It does not run on `dev` or on pull requests:
+each leg installs about 650 packages from npm, and the integrated `main` tree
+is what users run. Dispatch it from Actions → "DSH compatibility" → Run
+workflow before a release that touches the plugin's routes, after a DSH release
+that changes the webserver, or when an extension user reports a 403. A newly
+added workflow can be dispatched only once its file exists on the default
+branch, so the first run happens after the first `dev→main` merge that carries
+it.
 
 The matrix at the top of the workflow is the list of DSH versions under test,
 each paired with the Node major that release requires. Add a row when DSH
 ships a release users run; drop one when `engines.dsh` and the README stop
-claiming it. Promoting it to a nightly schedule or a `paths:` trigger on
-`packages/plugin/**` is a one-line change to `on:` once it has proven stable.
+claiming it.
 
 ## 5. Support tiers and sequencing
 

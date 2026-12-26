@@ -23,6 +23,7 @@ jobs:
   test:
     name: test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +74,7 @@ jobs:
   fmt:
     name: format
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -99,6 +101,7 @@ jobs:
   manifest:
     name: extension manifest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -116,3 +119,40 @@ jobs:
       # not describe.
       - name: Check the icons match their geometry
         run: node scripts/build-icons.mjs --check
+
+  # Pull-request-only: compares the PR's dependency graph with its base, so it
+  # fails before a vulnerable package reaches dev or main. The action's default
+  # is runtime scope at every severity; high is the merge-blocking line here,
+  # while Dependabot alerts cover the rest.
+  dependency-review:
+    name: dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  # The lockfile is the shipped surface: only production dependencies reach
+  # plugin installs. A fresh audit every run catches advisories published after
+  # the lockfile was last touched.
+  audit:
+    name: audit production dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install the toolchain
+        uses: ./.github/actions/toolchain
+
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level high

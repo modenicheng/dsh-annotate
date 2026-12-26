@@ -1,0 +1,42 @@
+version: 2
+
+# Version updates follow the branch model (CONTRIBUTING.md §Branches): their
+# PRs target dev. Security updates ignore target-branch by GitHub's design and
+# always target the default branch (main); sync-dev reconciles that back to dev.
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    versioning-strategy: increase
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      npm-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  # "/" covers .github/workflows and a root action.yml only; the composite
+  # actions under .github/actions/* are separate directories and must be listed
+  # explicitly or their pins silently fall behind the workflows.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - "/.github/actions/*"
+    target-branch: dev
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        # One PR per action keeps every directory on the same pin.
+        group-by: dependency-name

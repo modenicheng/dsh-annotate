@@ -15,8 +15,8 @@ repository: plain ESM JavaScript, no build step, and one runtime dependency
   `about:debugging`.
 - The Node 22 floor is for developing this repository only. Running the plugin
   needs whatever the installed DSH requires (its `engines.node`: `>=24.9.0` on
-  0.2.2, `^24.22.3 || >=26.13.1` on 0.3.0) — see the README's requirement
-  table.
+  0.2.2, `^24.22.3 || >=26.13.1` on 0.3.0 and 0.4.0 alpha) — see the README's
+  requirement table.
 
 ## Layout
 
@@ -54,6 +54,13 @@ version (`@biomejs/biome`) — and nothing else.
 - Release automation is unchanged: release-please still reads Conventional
   Commits on `main`, and tags remain its only entry point
   ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.3).
+
+Repository rulesets enforce the branch rules: `main` only changes through a
+pull request whose required CI checks pass — the Node 22/24/26 tests, format,
+extension manifest, dependency review, and production audit — and both `main`
+and `dev` reject deletions and non-fast-forward pushes. `dev` deliberately has
+no required-check gate or pull-request rule so `sync-dev` can fast-forward it
+after a push to `main`.
 
 ## Commit format
 
@@ -129,5 +136,6 @@ run). By contributing you agree to license your work under the MIT license in
 A change to the plugin's webserver routes should also be exercised against a
 real `dsh web`: `node scripts/smoke-origin.mjs http://127.0.0.1:3080` sends the
 extension's requests with the extension Origin, and `node scripts/smoke-ws.mjs`
-walks the bridge ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.11; CI runs
-both on demand against the released hosts).
+walks the bridge ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) §4.11; the DSH
+compatibility workflow runs both after relevant pushes to `main` and on demand
+against the released hosts).

@@ -18,6 +18,7 @@
  */
 
 import { LIMITS, SESSIONS_PATH } from './protocol.js'
+import { describeWorkspace } from './workspaces.js'
 
 /** A bounded fold is a fallback, not a wait: a title never owns the response. */
 const TITLE_READ_BUDGET_MS = 1_500
@@ -180,7 +181,7 @@ export function createSessionCatalog({ get, logger, now = Date.now }) {
     if (registry === undefined) return index
     try {
       for (const workspace of registry.list()) {
-        const info = { id: workspace.id, title: workspace.title, path: workspace.path }
+        const info = describeWorkspace(registry, workspace)
         for (const sessionId of workspace.sessionIds ?? []) index.set(sessionId, info)
       }
     } catch (error) {
