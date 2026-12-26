@@ -30,7 +30,7 @@
     "icon.svg"
   ],
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "dsh": {
     "bundle": {
