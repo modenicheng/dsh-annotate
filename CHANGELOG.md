@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.2.1](https://github.com/modenicheng/dsh-annotate/compare/v1.2.0...v1.2.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **plugin:** adapt to DSH 0.4 alpha host interfaces ([2f2c6cf](https://github.com/modenicheng/dsh-annotate/commit/2f2c6cf2e585ea5f01f76ab4fb333b7a5a05b273))
+* **plugin:** adapt to DSH 0.4 alpha host interfaces ([23a8d3c](https://github.com/modenicheng/dsh-annotate/commit/23a8d3c4e34b6860afe77e4395b2534fccbabd1b))
+* **release:** make dry_run build and verify without uploading ([f822414](https://github.com/modenicheng/dsh-annotate/commit/f822414a5e5dd643f4f03f5fcf97a92ebc9025cb))
+
+
+### Documentation
+
+* document branch rulesets and required checks ([3e6f41b](https://github.com/modenicheng/dsh-annotate/commit/3e6f41bfb4e67859d039eb46b81e8410a557fba1))
+* document the CI/CD pipeline upgrades ([8dfa8b3](https://github.com/modenicheng/dsh-annotate/commit/8dfa8b3e96516ab4f57c360556c2540b840da431))
+* **plugin:** describe default workspace identity lookup ([f1fab86](https://github.com/modenicheng/dsh-annotate/commit/f1fab863cc9f584365da04efbbde10b14cca769c))
+
+
+### CI
+
+* add CodeQL and main-only DSH compat smoke ([660fa9a](https://github.com/modenicheng/dsh-annotate/commit/660fa9a1b49117c4654382727581844456a4450f))
+* **deps:** add Dependabot and dependency security checks ([aaf2305](https://github.com/modenicheng/dsh-annotate/commit/aaf2305173d05e1f87462c47b87cb9fa3031b952))
+* **release:** lint and format the draft build ([b37b4eb](https://github.com/modenicheng/dsh-annotate/commit/b37b4eb43bed8d31f3610b3750b9f803c39dbb73))
+* **release:** remove the redundant release approval ([2387cfb](https://github.com/modenicheng/dsh-annotate/commit/2387cfb44f088660dcbd2f9359ad584c2bc36d34))
+* simplify release approval and add dependency/static checks ([45d7fb9](https://github.com/modenicheng/dsh-annotate/commit/45d7fb9c6210b2c7331ea78e89b9837d4dbc0acf))
+
 ## [1.2.0](https://github.com/modenicheng/dsh-annotate/compare/v1.1.1...v1.2.0) (2026-12-19)
 
 
