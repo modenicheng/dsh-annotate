@@ -124,7 +124,11 @@
             Host and port, or a full wss:// address when the host is behind HTTPS.
           </p>
 
-          <div id="drop-zone" class="dropzone" tabindex="0" aria-describedby="import-hint">
+          <!-- A button by behaviour: click, Enter and Space open the picker
+               (popup.discovery.js), so it carries the role. The file input
+               inside stays the native path and is reached by Tab on its own. -->
+          <!-- biome-ignore lint/a11y/useSemanticElements: a <button> may not contain the file input and its label -->
+          <div id="drop-zone" class="dropzone" role="button" tabindex="0" aria-describedby="import-hint">
             <span class="dropzone__text" data-i18n="dropText">Drop ext-bridge-endpoint.json here, or</span>
             <label class="button button--secondary dropzone__button" for="import-file" data-i18n="importEndpoint">
               Import endpoint file…
