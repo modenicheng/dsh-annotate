@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.2.2](https://github.com/modenicheng/dsh-annotate/compare/v1.2.1...v1.2.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **extension:** give icons and the import drop zone their a11y marks ([7b53c3c](https://github.com/modenicheng/dsh-annotate/commit/7b53c3c0c9438b0e5dd716b2a68dc79408e88989))
+
+
+### CI
+
+* **compat:** move the DSH 0.4.0 leg from alpha.1 to 0.4.0-rc.1 ([d43941e](https://github.com/modenicheng/dsh-annotate/commit/d43941e76e068cd9123b7606ff4cf1d2a191e9e6))
+* **compat:** move the DSH 0.4.0 leg from alpha.1 to 0.4.0-rc.1 ([5a79528](https://github.com/modenicheng/dsh-annotate/commit/5a79528bf9cd4e9eb84fa98810572d9666cc19c9))
+* **deps:** bump actions/checkout in / ([a4b0a39](https://github.com/modenicheng/dsh-annotate/commit/a4b0a399a7a8f9593e9d31c5379fd58fc145a61f))
+* **deps:** bump actions/setup-node in / ([e26443e](https://github.com/modenicheng/dsh-annotate/commit/e26443e1ca85247e84ca8f5668af2453517ac76e))
+* **deps:** bump actions/setup-node in / ([4e89e1a](https://github.com/modenicheng/dsh-annotate/commit/4e89e1a30b1fb83aae0a4cda580cb71a50298620))
+* **deps:** bump googleapis/release-please-action in / ([c9c202f](https://github.com/modenicheng/dsh-annotate/commit/c9c202f97a1d8516f0aa59cc7512783206b4b05e))
+* **deps:** bump pnpm/action-setup in / ([6bbe85f](https://github.com/modenicheng/dsh-annotate/commit/6bbe85f2c6adfdb12c7c3b99a9b0592d66ef931e))
+* **deps:** bump pnpm/action-setup in / ([15387af](https://github.com/modenicheng/dsh-annotate/commit/15387af23c7c1a8b581a1acc22ffccbff593f010))
+
+
+### Internal
+
+* **deps:** bump the npm-minor-patch group across 1 directory with 2 updates ([fc7f82a](https://github.com/modenicheng/dsh-annotate/commit/fc7f82a8303cf703eb75d637e1cef91f6a7b88c2))
+* **deps:** bump the npm-minor-patch group across 1 directory with 2 updates ([aaf3b59](https://github.com/modenicheng/dsh-annotate/commit/aaf3b591b0f7d6107a8e7671f7a5e8638d46e45c))
+* **lint:** migrate biome config and DETAIL.md to Biome 2.6 ([29cd89d](https://github.com/modenicheng/dsh-annotate/commit/29cd89d207fc88e8d7f4c8f5c899b7801dabf6aa))
+
 ## [1.2.1](https://github.com/modenicheng/dsh-annotate/compare/v1.2.0...v1.2.1) (2026-12-26)
 
 
