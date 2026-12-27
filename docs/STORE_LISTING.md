@@ -534,7 +534,7 @@ Review without the host:
 
 With the host, for the sending path:
 - Node.js as the DSH release requires (24.9+ for 0.2.2; 24.22.3+ within the 24.x line, or 26.13.1+,
-  for 0.3.0) and DSH: `dsh plugin add dsh-marker`, then `dsh web`.
+  for 0.3.0 and 0.4.0) and DSH: `dsh plugin add dsh-marker`, then `dsh web`.
 - Paste the token from $DSH_HOME/ext-bridge-token (%USERPROFILE%\.dsh\ext-bridge-token on Windows)
   into the popup and press "Save and reconnect".
 - Mark a sentence, press "Send mark", pick a Session; the mark appears in that Session's composer.
