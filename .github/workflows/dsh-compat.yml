@@ -50,23 +50,23 @@ jobs:
             node: '24'
           - dsh: 0.3.0-rc.4
             node: '26'
-          - dsh: 0.4.0-alpha.1
+          - dsh: 0.4.0-rc.1
             node: '26'
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # pnpm comes from `packageManager` in the root package.json, as in every
       # other workflow: no `version:` input (the action refuses one that
       # differs textually from that field) and no `corepack enable` (Node 25+
       # ships none; ci.yml documents both).
       - name: Install pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
 
       - name: Set up Node.js ${{ matrix.node }}
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
